@@ -4,7 +4,7 @@ import os.log
 
 /// Launch-at-login for the menu-bar app, backed by SMAppService (macOS 13+).
 /// The registration is persisted by the system — this type only reads and
-/// toggles it. On macOS 12 it degrades to unavailable.
+/// toggles it.
 @MainActor
 final class LoginItem: ObservableObject {
     @Published private(set) var isEnabled = false
@@ -13,14 +13,11 @@ final class LoginItem: ObservableObject {
     private let log = Logger(subsystem: "com.formm.ventus.app", category: "loginitem")
 
     init() {
-        if #available(macOS 13.0, *) {
-            isAvailable = true
-            refresh()
-        }
+        isAvailable = true
+        refresh()
     }
 
     func refresh() {
-        guard #available(macOS 13.0, *) else { return }
         isEnabled = SMAppService.mainApp.status == .enabled
     }
 
@@ -28,7 +25,6 @@ final class LoginItem: ObservableObject {
     /// leaves state unchanged) if the system rejects it.
     @discardableResult
     func setEnabled(_ enabled: Bool) -> Bool {
-        guard #available(macOS 13.0, *) else { return false }
         do {
             if enabled {
                 if SMAppService.mainApp.status != .enabled {

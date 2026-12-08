@@ -160,8 +160,7 @@ enum VentusFont {
 }
 
 enum VentusTheme {
-    @discardableResult
-    static func registerFonts() -> Bool {
+    static func registerFonts() {
         let names = ["Sora", "InstrumentSans"]
         var urls: [URL] = []
 
@@ -191,7 +190,6 @@ enum VentusTheme {
         let soraAvailable = families.contains("Sora")
         let instrumentAvailable = families.contains("Instrument Sans")
         print("[Ventus] Font registration: Sora=\(soraAvailable) Instrument Sans=\(instrumentAvailable)")
-        return soraAvailable && instrumentAvailable
     }
 }
 

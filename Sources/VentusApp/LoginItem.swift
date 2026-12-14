@@ -8,12 +8,10 @@ import os.log
 @MainActor
 final class LoginItem: ObservableObject {
     @Published private(set) var isEnabled = false
-    @Published private(set) var isAvailable = false
 
     private let log = Logger(subsystem: "com.formm.ventus.app", category: "loginitem")
 
     init() {
-        isAvailable = true
         refresh()
     }
 

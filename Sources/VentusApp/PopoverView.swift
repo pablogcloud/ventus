@@ -103,9 +103,7 @@ struct PopoverView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if loginItem.isAvailable {
-                loginItemRow
-            }
+            loginItemRow
 
             Button {
                 openMainWindow()

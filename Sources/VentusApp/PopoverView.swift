@@ -3,7 +3,7 @@ import SwiftUI
 
 struct PopoverView: View {
     @ObservedObject var observer: DaemonClientObserver
-    @Binding var showMainWindow: Bool
+    let openMainWindow: () -> Void
     // One-time authorization: once granted, profile switches arm/drive the
     // fans directly with no per-action confirmation.
     @AppStorage("controlAuthorized") private var controlAuthorized = false
@@ -15,7 +15,6 @@ struct PopoverView: View {
     @State private var optimisticSelection: String?
     @AppStorage(UpdateChecker.defaultsKey) private var checksForUpdates = true
     @ObservedObject var updates: PanelUpdates = PanelUpdates()
-    @Environment(\.openWindow) private var openWindow
 
     #if DEBUG
     // Same token gate as AppDelegate's debug observer: the command must carry
@@ -458,12 +457,6 @@ struct PopoverView: View {
         default:
             return "Temperature curve is setting the fan target"
         }
-    }
-
-    private func openMainWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        showMainWindow = true
-        openWindow(id: "mainWindow")
     }
 }
 

@@ -96,7 +96,7 @@ enum ShotRenderer {
 
         write(
             desktop {
-                PopoverView(observer: observer, showMainWindow: .constant(false))
+                PopoverView(observer: observer, openMainWindow: {})
             },
             size: CGSize(width: 700, height: 440),
             to: dir.appendingPathComponent("menu-bar.png")
@@ -228,7 +228,7 @@ enum ShotRenderer {
 
                 Spacer(minLength: 0)
 
-                PopoverView(observer: observer, showMainWindow: .constant(false))
+                PopoverView(observer: observer, openMainWindow: {})
                     .scaleEffect(0.94)
                     .padding(.trailing, 56)
             }

@@ -6,28 +6,49 @@ import SceneKit
 #endif
 
 @main
-struct VentusApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    init() {
+@MainActor
+enum VentusApp {
+    static func main() {
+        let app = NSApplication.shared
         VentusTheme.registerFonts()
+        // A SwiftUI Settings scene can open an empty window on launch.
+        // Start with just the status item and create both windows on demand.
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.mainMenu = makeMainMenu()
+        withExtendedLifetime(delegate) { app.run() }
     }
 
-    var body: some Scene {
-        // The menu-bar item + panel are hosted by AppDelegate via AppKit.
-        // SwiftUI's MenuBarExtra(.window) does NOT reliably re-render its
-        // content on state changes, and NSPopover on macOS 26 wraps content in
-        // a Liquid Glass frame (NSGlassView + 13pt margins + arrow) that can't
-        // be tinted to match the Ventus surface. A borderless anchored NSPanel
-        // gives the clean rounded card from the approved mockup.
-        // (SceneBuilder can't gate defaultLaunchBehavior(.suppressed) behind
-        // #available on the macOS 14 target; AppDelegate closes the
-        // auto-presented launch window instead.)
-        Window("Ventus", id: "mainWindow") {
-            MainWindowView(observer: appDelegate.daemonClient)
+    static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let menu = NSMenu(title: title)
+            main.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
         }
-        .windowStyle(.hiddenTitleBar)
-        .keyboardShortcut("1", modifiers: .command)
+
+        let app = submenu("Ventus")
+        app.addItem(withTitle: "About Ventus", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Open Ventus…", action: #selector(AppDelegate.showDashboard(_:)), keyEquivalent: "1")
+        app.addItem(withTitle: "Hide Ventus", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit Ventus", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        // Let the first responder handle shortcuts in the dashboard and editors.
+        let edit = submenu("Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let window = submenu("Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        return main
     }
 }
 
@@ -43,12 +64,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var sessionContext = SessionContextProvider(observer: daemonClient)
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
+    private var dashboard: NSWindow?
     private let panelUpdates = PanelUpdates()
     private var clickMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
-    // Menu-bar app: closing the main window (including the close-at-launch
-    // below) must never quit the app.
+    // Closing the dashboard must leave the menu bar item and service available.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -64,13 +85,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         NSApp.setActivationPolicy(.accessory)   // menu-bar-only, no dock icon
-
-        // Menu-bar app: close the main window SwiftUI auto-presents at launch.
-        DispatchQueue.main.async {
-            NSApp.windows
-                .filter { $0.identifier?.rawValue == "mainWindow" }
-                .forEach { $0.close() }
-        }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
@@ -176,7 +190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, let window = note.object as? NSWindow else { return }
-                if window !== self.panel, self.panel?.isVisible == true {
+                if window !== self.panel, window !== self.statusItem?.button?.window,
+                   self.panel?.isVisible == true {
                     self.closePanel()
                 }
             }
@@ -234,6 +249,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
+    // Give the three native buttons their own title bar. A full-size SwiftUI
+    // host can otherwise cover them even when Accessibility lists the buttons.
+    static func makeDashboard(observer: DaemonClientObserver) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        window.identifier = NSUserInterfaceItemIdentifier("mainWindow")
+        window.title = "Ventus"
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.contentView = NSHostingView(rootView: MainWindowView(observer: observer) { [weak window] in
+            window?.performClose(nil)
+        })
+        return window
+    }
+
+    @objc func showDashboard(_ sender: Any? = nil) {
+        closePanel()
+        if dashboard == nil {
+            let window = Self.makeDashboard(observer: daemonClient)
+            window.center()
+            window.setFrameAutosaveName("mainWindow")
+            dashboard = window
+        }
+        guard let dashboard else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if dashboard.isMiniaturized { dashboard.deminiaturize(nil) }
+        dashboard.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func togglePanel(_ sender: NSStatusBarButton) {
         #if DEBUG
         // An explicit user toggle always wins: clear any debug pin so the
@@ -260,10 +307,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown]
-            ) { [weak self] _ in
-                Task { @MainActor in self?.closePanel() }
+            ) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // The menu bar can be hosted by another process. Let
+                    // togglePanel handle that click once, on mouse-up.
+                    if Self.dismissesPanel(event.type, at: NSEvent.mouseLocation, item: self.menuItemHitArea) {
+                        self.closePanel()
+                    }
+                }
             }
         }
+    }
+
+    private var menuItemFrame: NSRect? {
+        guard let button = statusItem?.button, let window = button.window, window.screen != nil else {
+            return nil
+        }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    private var menuItemHitArea: NSRect? {
+        guard let item = menuItemFrame, let screen = statusItem?.button?.window?.screen else { return nil }
+        return Self.menuHitArea(item, screen: screen.frame, visible: screen.visibleFrame)
+    }
+
+    // macOS accepts clicks against the top edge, including the space above
+    // and below the shorter button on a display with a camera housing.
+    static func menuHitArea(_ item: NSRect, screen: NSRect, visible: NSRect) -> NSRect {
+        let bottom = min(item.minY, visible.maxY)
+        return NSRect(x: item.minX, y: bottom, width: item.width, height: screen.maxY - bottom)
+    }
+
+    static func dismissesPanel(_ event: NSEvent.EventType, at point: NSPoint, item: NSRect?) -> Bool {
+        guard event == .leftMouseDown, let item else { return true }
+        return !item.insetBy(dx: -1, dy: -1).contains(point)
     }
 
     private func closePanel() {
@@ -285,15 +363,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
-    private func makePanel() -> NSPanel {
+    static func makeMenuPanel(
+        observer: DaemonClientObserver, updates: PanelUpdates, openDashboard: @escaping () -> Void = {}
+    ) -> NSPanel {
         let host = FirstMouseHostingView(
             rootView: PopoverView(
-                observer: daemonClient,
-                showMainWindow: .constant(false),
-                updates: panelUpdates
+                observer: observer,
+                openMainWindow: openDashboard,
+                updates: updates
             )
         )
-        host.sizingOptions = [.preferredContentSize]
+        // The panel measures fittingSize before it is shown. A preferred
+        // content size alone leaves this deferred window at zero by zero.
+        // Standard bounds also track changes in the height of the controls.
+        host.sizingOptions = .standardBounds
 
         let panel = KeyablePanel(
             contentRect: .zero,
@@ -316,6 +399,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.animationBehavior = .none
         host.layoutSubtreeIfNeeded()
         panel.setContentSize(host.fittingSize)
+        return panel
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = Self.makeMenuPanel(observer: daemonClient, updates: panelUpdates) { [weak self] in
+            self?.showDashboard()
+        }
 
         // Borderless windows grow UPWARD from their bottom-left origin. When
         // the SwiftUI content changes height (authorization card, warnings),
@@ -526,8 +616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         var cardLeft = visible.maxX - 8 - cardWidth
         var anchorY = visible.maxY
-        if let button, let buttonWindow, buttonWindow.screen != nil {
-            let buttonFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        if let buttonFrame = menuItemFrame {
             // Left edges flush: the panel hangs from the icon rather than
             // reaching back towards it.
             cardLeft = buttonFrame.minX

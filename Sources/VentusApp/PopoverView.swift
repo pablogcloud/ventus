@@ -14,7 +14,7 @@ struct PopoverView: View {
     @State private var actionError: String?
     @State private var optimisticSelection: String?
     @AppStorage(UpdateChecker.defaultsKey) private var checksForUpdates = true
-    @State private var availableUpdate: UpdateChecker.Outcome?
+    @ObservedObject var updates: PanelUpdates = PanelUpdates()
     @Environment(\.openWindow) private var openWindow
 
     #if DEBUG
@@ -56,17 +56,8 @@ struct PopoverView: View {
             }
         }
         .background(debugOpenMainListener)
-        // Runs once per panel presentation, off the main actor, and is
-        // cancelled with the view. A failure — offline, DNS, garbage manifest —
-        // leaves `availableUpdate` nil and the row simply never appears.
-        .task(id: checksForUpdates) {
-            guard checksForUpdates, !observer.offline else { availableUpdate = nil; return }
-            // Runs on every panel presentation; UpdateChecker throttles the
-            // actual request. A nil result means "no news" — throttled, offline
-            // or a bad manifest — and must not erase what we already know.
-            if let outcome = await UpdateChecker.check(), !Task.isCancelled, checksForUpdates {
-                availableUpdate = outcome
-            }
+        .onChange(of: checksForUpdates) { _, enabled in
+            updates.refresh(enabled: enabled, offline: observer.offline)
         }
     }
 
@@ -146,7 +137,7 @@ struct PopoverView: View {
     /// update earns an interruption.
     @ViewBuilder
     private var updateRow: some View {
-        if case let .updateAvailable(version, url, _) = availableUpdate {
+        if case let .updateAvailable(version, url, _) = updates.outcome {
             HStack(spacing: 8) {
                 Text("Version \(version) is available")
                     .font(VentusFont.body(12, weight: .medium))
@@ -156,7 +147,7 @@ struct PopoverView: View {
                 Button {
                     NSWorkspace.shared.open(url)
                 } label: {
-                    Text("Get it")
+                    Text("How to update")
                         .font(VentusFont.body(11, weight: .semibold))
                         .foregroundStyle(VentusPalette.accentDeep)
                         .padding(.horizontal, 9)
@@ -165,8 +156,8 @@ struct PopoverView: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .help("Open iventus.app to download Ventus \(version)")
-                .accessibilityLabel("Download Ventus version \(version)")
+                .help("Open update instructions for Ventus \(version)")
+                .accessibilityLabel("How to update to Ventus version \(version)")
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 8)

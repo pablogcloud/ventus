@@ -76,5 +76,16 @@ EOF
 }
 
 if [[ "$0" == "${BASH_SOURCE[0]}" ]]; then
+    # Installer passes its target volume as the third argument. Only the
+    # running system can bootstrap and verify the service. Check this before
+    # the package copies any files and again before touching launchd.
+    phase="${0##*/}"
+    if [[ "$phase" == preinstall || "$phase" == postinstall || $# -gt 0 ]]; then
+        if [[ "${3:-}" != / ]]; then
+            echo "Ventus must be installed on the current startup disk." >&2
+            exit 1
+        fi
+        if [[ "$phase" == preinstall ]]; then exit 0; fi
+    fi
     install_service
 fi

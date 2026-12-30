@@ -110,7 +110,70 @@ private final class OfflineProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class UpdateFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url == UpdateChecker.manifestURL,
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let fixture = #"{"version":"999999.0","url":"https://iventus.app/updates.html"}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(fixture.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 final class UpdatePreferenceTests: XCTestCase {
+    @MainActor
+    func testReopeningRetainedPanelRespectsThrottleAndOptOut() async throws {
+        let suite = "test.ventus.\(UUID().uuidString)"
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [UpdateFixtureProtocol.self]
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        var now = start
+        var attempts = 0
+        let updates = PanelUpdates {
+            attempts += 1
+            return await UpdateChecker.check(session: session, now: now, defaults: prefs)
+        }
+        XCTAssertNil(updates.refresh(enabled: true, offline: true))
+        XCTAssertNil(updates.refresh(enabled: false, offline: false))
+        let first = try XCTUnwrap(updates.refresh(enabled: true, offline: false))
+        let repeated = try XCTUnwrap(updates.refresh(enabled: true, offline: false))
+        await first.value
+        await repeated.value
+        XCTAssertEqual(attempts, 1)
+        guard case .updateAvailable = updates.outcome else { return XCTFail("Missing update") }
+        let known = updates.outcome
+        now = start.addingTimeInterval(21_599)
+        await updates.refresh(enabled: true, offline: false)?.value
+        XCTAssertEqual(prefs.object(forKey: UpdateChecker.lastCheckKey) as? Date, start)
+        XCTAssertEqual(updates.outcome, known)
+        now = start.addingTimeInterval(21_600)
+        await updates.refresh(enabled: true, offline: false)?.value
+        XCTAssertEqual(prefs.object(forKey: UpdateChecker.lastCheckKey) as? Date, now)
+        XCTAssertEqual(attempts, 3)
+        XCTAssertNil(updates.refresh(enabled: false, offline: false))
+        XCTAssertNil(updates.outcome)
+    }
+
+    @MainActor
+    func testOptOutDiscardsALateResult() async throws {
+        let updates = PanelUpdates { .upToDate }
+        let request = try XCTUnwrap(updates.refresh(enabled: true, offline: false))
+        XCTAssertNil(updates.refresh(enabled: false, offline: false))
+        await request.value
+        XCTAssertNil(updates.outcome)
+    }
+
     func testDisabledCheckerLeavesNoRequestOrTimestamp() async throws {
         let suite = "test.ventus.\(UUID().uuidString)"
         let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))

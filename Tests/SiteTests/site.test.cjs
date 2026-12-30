@@ -27,6 +27,19 @@ test("source and installer labels use the release version and keep paid delivery
   assert.doesNotMatch(receipt + html, /href=["'][^"']*\.pkg\b/i);
 });
 
+test("existing buyers can reach update instructions without another checkout", () => {
+  const { url } = JSON.parse(page("version.json"));
+  const release = fs.readFileSync(path.join(__dirname, "../../scripts/release.sh"), "utf8");
+  assert.equal(url, "https://iventus.app/updates.html");
+  assert.ok(release.includes('"url": "' + url + '"'));
+  assert.ok(html.includes('href="/updates.html"'));
+  const instructions = page("updates.html");
+  assert.match(instructions, /purchase includes updates/);
+  assert.match(instructions, /download page/);
+  assert.match(instructions, /Reply to your original Stripe receipt/);
+  assert.doesNotMatch(instructions, /buy\.stripe\.com|href=["'][^"']*\.pkg\b|<script|\{\{/i);
+});
+
 test("both social tags point at the committed preview", () => {
   const image = fs.readFileSync(path.join(__dirname, "../../site/og.png"));
   assert.equal(image.toString("hex", 0, 8), "89504e470d0a1a0a");

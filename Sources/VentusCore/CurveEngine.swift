@@ -57,7 +57,8 @@ public final class CurveEngine {
         safetyOverride: Double = 0,
         packageWatts: Double? = nil,
         fanMaximums: [Int: Double] = [:],
-        parameters: EngineParams? = nil
+        parameters: EngineParams? = nil,
+        controlInterval: TimeInterval? = nil
     ) -> [Explanation] {
         let params = parameters ?? EngineParams()
         if lastProfile != profile || lastComputeTime.map({ now < $0 }) == true {
@@ -121,7 +122,9 @@ public final class CurveEngine {
                 targetRPM: curveTargetRPM,
                 lastActual: actual,
                 maxSlewRPMPerS: params.maxSlewRateRPMPerS,
-                deltaTime: deltaTime
+                // A thermal override can skip many curve evaluations. Only
+                // the last actual control interval counts toward recovery.
+                deltaTime: min(deltaTime, max(0.01, controlInterval ?? deltaTime))
             )
 
             // Safety override (hard ceiling)

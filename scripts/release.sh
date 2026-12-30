@@ -105,12 +105,7 @@ say "Building and checking the installer payload..."
 bash scripts/package-component.sh "$VERSION" "$COMPONENT_PKG" "$PKG_ID"
 
 say "Building and signing distribution package..."
-productbuild --package "$COMPONENT_PKG" \
-    --identifier "$PKG_ID" \
-    --version "$VERSION" \
-    --sign "$PKG_SIGN_ID" \
-    --timestamp \
-    "$FINAL_PKG"
+bash scripts/build-product.sh "$BUILD_DIR" "$VERSION" "$PKG_SIGN_ID"
 
 # ----------------------------------------------------------------- notarize --
 
@@ -141,7 +136,7 @@ cat > "$MANIFEST" <<MANIFEST_JSON
 {
   "version": "${VERSION}",
   "minimumOS": "14.0",
-  "url": "https://iventus.app/",
+  "url": "https://iventus.app/updates.html",
   "notes": "https://github.com/pablogcloud/ventus/releases"
 }
 MANIFEST_JSON

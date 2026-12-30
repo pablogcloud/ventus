@@ -65,6 +65,94 @@ private extension DaemonController {
 }
 
 final class DaemonTests: XCTestCase {
+    func testLegacyTimingMigratesOnlyOnLoadAndPreservesCustomSettings() throws {
+        for (hot, idle, migratedHot, migratedIdle) in [(1.0, 12.0, 1.0, 5.0), (3, 1, 3, 3), (0.1, 4, 0.25, 4)] {
+            let rig = Rig()
+            var old = Config.defaultConfig()
+            old.armed = true
+            old.engine.hotLoadedTickS = hot
+            old.engine.coolIdleTickS = idle
+            old.pinnedProfile = "performance"
+            old.rules.rules = [Rule(priority: 4, trigger: .onBattery, profileName: "quiet")]
+            old.profiles["quiet"]?.curves[0] = FanCurve(inputMix: [.gpu: 1], points: [
+                .init(temp: 30, rpm: 1550), .init(temp: 85, rpm: 3870)
+            ])
+            let bytes = try JSONEncoder().encode(old)
+            try FileManager.default.createDirectory(at: rig.directory, withIntermediateDirectories: true)
+            try bytes.write(to: rig.url)
+            let d = rig.controller()
+            XCTAssertFalse(d.setConfigXPC(bytes).success, "Only loaded legacy values may migrate")
+            XCTAssertEqual(try Data(contentsOf: rig.url), bytes)
+            old.armed = false
+            old.engine.hotLoadedTickS = migratedHot
+            old.engine.coolIdleTickS = migratedIdle
+            let loaded = d.settings
+            XCTAssertEqual(loaded.engine, old.engine)
+            XCTAssertEqual(loaded.profiles["quiet"]?.curves[0], old.profiles["quiet"]?.curves[0])
+            XCTAssertEqual(loaded.rules, old.rules)
+            XCTAssertEqual(loaded.pinnedProfile, old.pinnedProfile)
+            XCTAssertFalse(loaded.armed)
+            XCTAssertTrue(d.disarmXPC().success)
+            let saved = try JSONDecoder().decode(Config.self, from: Data(contentsOf: rig.url))
+            XCTAssertTrue(saved == old, "Saving a migrated config lost user settings")
+        }
+    }
+
+    func testUnsupportedSettingsSurviveFirstSaveAndLaterChanges() throws {
+        var invalid = Config.defaultConfig()
+        invalid.pinnedProfile = "missing"
+        for bytes in [Data("unreadable legacy settings".utf8), try JSONEncoder().encode(invalid)] {
+            let rig = Rig()
+            try FileManager.default.createDirectory(at: rig.directory, withIntermediateDirectories: true)
+            try bytes.write(to: rig.url)
+            let d = rig.controller()
+            XCTAssertEqual(try Data(contentsOf: rig.url), bytes)
+            XCTAssertFalse(d.settings.armed)
+            XCTAssertTrue(d.activateProfileXPC("quiet").success)
+            XCTAssertTrue(d.disarmXPC().success)
+            XCTAssertTrue(d.setProfileXPC("performance").success)
+            let files = try FileManager.default.contentsOfDirectory(at: rig.directory, includingPropertiesForKeys: nil)
+            XCTAssertEqual(try files.filter { try Data(contentsOf: $0) == bytes }.count, 1)
+            XCTAssertEqual(try JSONDecoder().decode(Config.self, from: Data(contentsOf: rig.url)).pinnedProfile, "performance")
+        }
+    }
+
+    func testUnreadableSettingsNeverBlockFanReleaseOrGetReplaced() throws {
+        let rig = Rig()
+        try FileManager.default.createDirectory(at: rig.url, withIntermediateDirectories: true)
+        let d = rig.controller()
+        rig.modes = [1, 1]
+        XCTAssertFalse(d.disarmXPC().success)
+        XCTAssertEqual(rig.modes, [0, 0])
+        XCTAssertFalse(d.settings.armed)
+        XCTAssertFalse(d.activateProfileXPC("performance").success)
+        var directory: ObjCBool = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rig.url.path, isDirectory: &directory))
+        XCTAssertTrue(directory.boolValue)
+    }
+
+    func testRecoverySlewUsesOnlyTheLastControlInterval() throws {
+        let rig = Rig()
+        let d = rig.controller()
+        XCTAssertTrue(d.armXPC().success)
+        _ = d.step()
+        rig.pressure = .critical
+        rig.actual = 6000
+        for t in 1...15 {
+            rig.now = Double(t)
+            rig.temp = 51 + Double(t) / 10
+            _ = d.step()
+            XCTAssertEqual(rig.commands, [0: 7000, 1: 6500])
+        }
+        rig.pressure = .nominal
+        rig.temp = 45
+        rig.now += 1
+        _ = d.step()
+        for fan in 0...1 {
+            XCTAssertEqual(try XCTUnwrap(rig.commands[fan]), 5700, accuracy: 0.01)
+        }
+    }
+
     func testManualFailureRetriesBeforeRearming() {
         for apple in [false, true] {
             let rig = Rig()

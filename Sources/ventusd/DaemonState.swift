@@ -27,18 +27,35 @@ struct ControlInputs {
     }
 }
 
-struct ConfigStore {
+/// Owned by a single daemon and confined to its control queue after startup.
+final class ConfigStore {
     let url: URL
-    static let system = Self(url: URL(fileURLWithPath: "/Library/Application Support/Ventus/config.json"))
+    private var preserveOriginal = false
+    static var system: ConfigStore {
+        ConfigStore(url: URL(fileURLWithPath: "/Library/Application Support/Ventus/config.json"))
+    }
+
+    init(url: URL) { self.url = url }
 
     func load(fanCount: Int) -> Config {
         do {
             var config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: url))
+            // Older schema-1 releases accepted intervals outside the watchdog
+            // budget. Migrate only on load. Interactive edits still use validate().
+            if config.schemaVersion == 1 {
+                let hot = min(5, max(0.25, config.engine.hotLoadedTickS))
+                config.engine.hotLoadedTickS = hot
+                config.engine.coolIdleTickS = min(5, max(hot, config.engine.coolIdleTickS))
+            }
             config.adaptStockProfiles(to: fanCount)
             try config.validate(fanCount: fanCount)
             config.armed = false
+            preserveOriginal = false
             return config
         } catch {
+            // A later disarm or profile selection can save the fallback settings.
+            // Preserve any file we could not load before that first replacement.
+            preserveOriginal = true
             logMessage("[Config] Using defaults in observe mode: \(error.localizedDescription)")
             return .defaultConfig(fanCount: fanCount)
         }
@@ -49,13 +66,26 @@ struct ConfigStore {
         // release before allowing the first write, even if storage later sleeps.
         var durable = config
         durable.armed = false
-        if let data = try? Data(contentsOf: url),
+        let original: Data?
+        do {
+            original = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            original = nil
+        }
+        if let data = original,
            let saved = try? JSONDecoder().decode(Config.self, from: data),
            saved == durable { return }
+        if preserveOriginal, let original {
+            let backup = url.deletingPathExtension().appendingPathExtension("backup-\(UUID().uuidString).json")
+            try original.write(to: backup, options: .atomic)
+            preserveOriginal = false
+            logMessage("[Config] Preserved previous settings in \(backup.lastPathComponent)")
+        }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(durable).write(to: url, options: .atomic)
+        preserveOriginal = false
     }
 }
 

@@ -35,6 +35,7 @@ final class DaemonController {
     // nothing and keeps it scheduled promptly under load.
     private let serialQueue = DispatchQueue(label: "com.formm.ventus.control-loop", qos: .userInitiated)
     private var controlLoopTimer: DispatchSourceTimer?
+    private var previousControlTick: TimeInterval?
     private let watchdogQueue = DispatchQueue(label: "com.formm.ventus.watchdog", qos: .userInitiated)
     private var nextRestoreAt: TimeInterval = 0
     private var restoreFailures = 0
@@ -185,6 +186,8 @@ final class DaemonController {
     private func controlLoopStep() -> Double {
         let now = Date()
         let uptime = state.inputs.uptime()
+        let controlInterval = previousControlTick.flatMap { uptime > $0 ? uptime - $0 : nil }
+        previousControlTick = uptime
         state.heartbeatWatchdog.recordHeartbeat()
         let usage = getrusage()
         let cpuSeconds = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
@@ -295,7 +298,8 @@ final class DaemonController {
         requests = state.curveEngine.compute(
             sensors: sensors, profile: profile, actualRPMs: actuals,
             now: Date(timeIntervalSinceReferenceDate: uptime), thermalState: thermal,
-            packageWatts: power?.totalW, fanMaximums: maximums, parameters: state.config.engine
+            packageWatts: power?.totalW, fanMaximums: maximums, parameters: state.config.engine,
+            controlInterval: controlInterval
         )
         if state.armed {
             submit(.apply(requests.map { .init(fan: $0.fan, rpm: $0.targetRPM) }), generation: generation)

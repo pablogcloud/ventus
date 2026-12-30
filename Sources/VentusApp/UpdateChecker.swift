@@ -1,4 +1,38 @@
+import Combine
 import Foundation
+
+/// The panel is retained between openings. Keep one request alive across
+/// quick toggles and let the persisted throttle decide when to fetch again.
+@MainActor
+final class PanelUpdates: ObservableObject {
+    @Published private(set) var outcome: UpdateChecker.Outcome?
+    private let check: () async -> UpdateChecker.Outcome?
+    private var request: Task<Void, Never>?
+
+    init(check: @escaping () async -> UpdateChecker.Outcome? = { await UpdateChecker.check() }) {
+        self.check = check
+    }
+
+    @discardableResult
+    func refresh(enabled: Bool, offline: Bool) -> Task<Void, Never>? {
+        guard enabled, !offline else {
+            request?.cancel()
+            request = nil
+            outcome = nil
+            return nil
+        }
+        if let request { return request }
+        let task = Task { [weak self, check] in
+            let result = await check()
+            guard let self, !Task.isCancelled else { return }
+            self.request = nil
+            // A throttled or failed request does not clear a known update.
+            if let result { self.outcome = result }
+        }
+        request = task
+        return task
+    }
+}
 
 /// Checks whether a newer Ventus has been published.
 ///

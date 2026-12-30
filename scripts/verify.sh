@@ -42,10 +42,11 @@ if [[ "$daemon_version" != "$expected" ]]; then
 fi
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-if ! bash scripts/package-component.sh "$expected" "$scratch/Ventus-test.pkg" com.formm.ventus.pkg; then
+if ! bash scripts/package-component.sh "$expected" "$scratch/Ventus-component.pkg" com.formm.ventus.pkg; then
     echo "Unsigned package verification failed" >&2
     exit 1
 fi
+bash scripts/build-product.sh "$scratch" "$expected"
 git diff --check
 git diff --cached --check
 echo "Local checks complete for Ventus $expected"

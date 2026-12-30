@@ -25,6 +25,7 @@ mkdir -p "$STAGE_DIR/Applications" "$STAGE_DIR/usr/local/libexec" "$SCRIPTS_DIR"
 ditto build/Ventus.app "$STAGE_DIR/Applications/Ventus.app"
 ditto .build/release/ventusd "$STAGE_DIR/usr/local/libexec/ventusd"
 chmod 755 "$STAGE_DIR/usr/local/libexec/ventusd"
+install -m 755 scripts/install-service.sh "$SCRIPTS_DIR/preinstall"
 install -m 755 scripts/install-service.sh "$SCRIPTS_DIR/postinstall"
 
 # Older tools produce a relocation flag. Others omit it. Set it explicitly on
@@ -78,14 +79,12 @@ if [[ "$relocate_children" != "0" ]]; then
     echo "PackageInfo contains $relocate_children relocation entries; expected 0" >&2
     exit 1
 fi
-if ! cmp -s scripts/install-service.sh "$expanded/Scripts/postinstall"; then
-    echo "Packaged postinstall script is missing or differs from scripts/install-service.sh" >&2
-    exit 1
-fi
-if [[ ! -x "$expanded/Scripts/postinstall" ]]; then
-    echo "Packaged postinstall script is not executable" >&2
-    exit 1
-fi
+for phase in preinstall postinstall; do
+    if ! cmp -s scripts/install-service.sh "$expanded/Scripts/$phase" || [[ ! -x "$expanded/Scripts/$phase" ]]; then
+        echo "Packaged $phase script is missing, changed or not executable" >&2
+        exit 1
+    fi
+done
 if ! cmp -s .build/release/ventusd "$expanded/Payload/usr/local/libexec/ventusd"; then
     echo "Packaged daemon is missing or differs from .build/release/ventusd" >&2
     exit 1
@@ -123,4 +122,4 @@ if ! codesign --verify --strict "$bundle"; then
     echo "Packaged application failed strict code signature verification" >&2
     exit 1
 fi
-echo "Verified app location, version, daemon and postinstall script."
+echo "Verified app location, version, daemon and both install scripts."

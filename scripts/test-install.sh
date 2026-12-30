@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/install-service.sh
 source scripts/install-service.sh
+# shellcheck source=scripts/install.sh
+source scripts/install.sh
 DAEMON_NAME=com.formm.ventus.daemon
 DAEMON_BIN=check_test_service
 scenario=ok
@@ -98,3 +100,46 @@ if ! grep -Fq "install -m 755 scripts/install-service.sh \"\$SCRIPTS_DIR/postins
     exit 1
 fi
 echo "Both installation paths share the service check. Version $version matches the manifest."
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+mkdir "$scratch/bin"
+# Even a broken guard must not contact the real service. Simulate a loaded
+# job and stop before any plist write if a test reaches the launchctl path.
+cat > "$scratch/bin/launchctl" <<'STUB'
+#!/bin/bash
+touch "$(dirname "$0")/../unexpected-service-call"
+[[ "$1" == print ]]
+STUB
+chmod 755 "$scratch/bin/launchctl"
+export PATH="$scratch/bin:$PATH"
+for phase in preinstall postinstall; do
+    install -m 755 scripts/install-service.sh "$scratch/$phase"
+    for volume in "/Volumes/Other Mac" ""; do
+        if "$scratch/$phase" fixture.pkg / "$volume" >"$scratch/guard.log" 2>&1 ||
+            ! grep -q "current startup disk" "$scratch/guard.log"; then
+            echo "$phase failed to reject an unsupported target before changing the system" >&2
+            exit 1
+        fi
+    done
+done
+"$scratch/preinstall" fixture.pkg / /
+if [[ -e "$scratch/unexpected-service-call" ]]; then
+    echo "Volume checks contacted the service" >&2
+    exit 1
+fi
+
+# The selected local file and the executable found through PATH disagree.
+(
+    cd "$scratch"
+    printf '#!/bin/bash\necho stale\n' > bin/fixture
+    printf '#!/bin/bash\necho "%s"\n' "$version" > fixture
+    chmod 755 fixture bin/fixture
+    stage_daemon fixture "$scratch/staged" "$version"
+    cmp fixture "$scratch/staged"
+    if stage_daemon fixture "$scratch/staged" stale 2>/dev/null; then
+        echo "Accepted a version from PATH instead of the staged file" >&2
+        exit 1
+    fi
+)
+echo "Verified installation volume and staged binary selection."

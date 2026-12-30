@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var sessionContext = SessionContextProvider(observer: daemonClient)
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
+    private let panelUpdates = PanelUpdates()
     private var clickMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
@@ -253,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // must not steal focus from the frontmost app. KeyablePanel overrides
         // canBecomeKey so its controls still take the first click.
         panel.makeKeyAndOrderFront(nil)
+        panelUpdates.refresh(enabled: UpdateChecker.isEnabled(in: .standard), offline: daemonClient.offline)
 
         // Transient behavior: any click outside the panel closes it.
         if clickMonitor == nil {
@@ -287,7 +289,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let host = FirstMouseHostingView(
             rootView: PopoverView(
                 observer: daemonClient,
-                showMainWindow: .constant(false)
+                showMainWindow: .constant(false),
+                updates: panelUpdates
             )
         )
         host.sizingOptions = [.preferredContentSize]

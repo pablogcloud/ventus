@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>Ventus — Native fan control for Apple Silicon Macs</title>
+<meta name="description" content="Set individual fan curves, switch cooling profiles and monitor Apple Silicon temperatures from the menu bar. $4.99 one-time, macOS 14+.">
+<link rel="canonical" href="https://iventus.app/">
+<meta name="theme-color" content="#0B110E" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F7FBF7" media="(prefers-color-scheme: light)">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Ventus">
+<meta property="og:url" content="https://iventus.app/">
+<meta property="og:title" content="Ventus — Native fan control for Apple Silicon Macs">
+<meta property="og:description" content="Adjust fan curves and track temperatures from the menu bar. $4.99 one-time, no subscription, no telemetry.">
+<meta property="og:image" content="https://iventus.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Ventus: fan control and thermal monitoring for Apple Silicon Macs, shown with its menu-bar panel reporting fan speeds and CPU temperature.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Ventus — Native fan control for Apple Silicon Macs">
+<meta name="twitter:description" content="Adjust fan curves and track temperatures from the menu bar. $4.99 one-time, no subscription, no telemetry.">
+<meta name="twitter:image" content="https://iventus.app/og.png">
+
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+
+
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&family=Instrument+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;padding:0;background:oklch(0.985 0.005 150);color:oklch(0.24 0.02 160);font-family:'Instrument Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased;}
+  a{color:oklch(0.52 0.13 155);text-decoration:none;}
+  a:hover{color:oklch(0.42 0.13 155);}
+  @keyframes vspin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+  @keyframes vpulse{0%,100%{opacity:.55}50%{opacity:1}}
+  @keyframes vdraw{0%{stroke-dashoffset:46}55%,100%{stroke-dashoffset:0}}
+  @keyframes vslide{0%,100%{transform:translateX(0)}50%{transform:translateX(7px)}}
+  @keyframes vping{0%{transform:scale(1);opacity:.5}100%{transform:scale(1.4);opacity:0}}
+  @keyframes vrise{0%,100%{transform:scaleY(0.55)}50%{transform:scaleY(1)}}
+  details summary::-webkit-details-marker{display:none}
+  *, *::before, *::after { box-sizing:border-box }
+  .screen { max-width:100% }
+  .lid { transform-origin:50% 100% }
+  .zoom { transform-origin:74% 4% }
+  .chip { display:inline-flex;align-items:center;gap:5px;background:oklch(.55 .14 155 / .15);border-radius:6px;padding:2px 7px;font-weight:700;color:oklch(.4 .12 155) }
+  .pop { position:absolute;right:10px;top:32px;width:min(300px,calc(100% - 20px));z-index:5;transform-origin:85% 0% }
+  [data-profile] { flex:1;border:0;cursor:pointer;border-radius:8px;padding:6px 4px;font:600 12px "Instrument Sans",system-ui,sans-serif;background:transparent;color:oklch(.43 .02 160) }
+  [data-profile][aria-pressed=true] { background:white;color:oklch(.35 .1 155);box-shadow:0 1px 4px oklch(.3 .04 160 / .18) }
+  [data-profile]:disabled { cursor:default }
+  [data-replay]:not([hidden]) { display:block;margin:20px auto 0;border:0;background:none;font:600 13px "Instrument Sans",system-ui,sans-serif;color:oklch(.4 .08 155);cursor:pointer }
+  .feature-card:hover { border-color:oklch(.8 .08 155)!important;box-shadow:0 10px 28px oklch(.3 .08 160 / .08) }
+  @keyframes open-lid { from { transform:rotateX(-87deg) } to { transform:rotateX(0) } }
+  @keyframes show-panel { from { opacity:0;transform:scale(.92) translateY(-8px) } to { opacity:1;transform:none } }
+  @keyframes closer { to { transform:scale(1.3) } }
+  @media (prefers-reduced-motion:no-preference) {
+    .playing .lid { animation:open-lid 1.7s .35s cubic-bezier(.45,0,.2,1) both }
+    .playing .chip { animation:show-panel .5s 3.4s both }
+    .playing .pop { animation:show-panel .45s 4s both }
+  }
+  @media (min-width:800px) and (prefers-reduced-motion:no-preference) {
+    .playing .zoom { animation:closer 1.15s 2.2s both }
+  }
+  @media (prefers-reduced-motion:reduce) { * { animation:none!important;transition:none!important } }
+  @media (max-width:960px) {
+    .feature-grid,.profile-grid { grid-template-columns:repeat(2,minmax(0,1fr))!important }
+    .curve-grid,.safety-grid { grid-template-columns:minmax(0,1fr)!important;gap:24px!important }
+  }
+  @media (max-width:720px) {
+    .page { padding:0 18px!important }
+    header { padding:36px 0 20px!important }
+    h1 { font-size:clamp(28px,8vw,46px)!important;letter-spacing:-1px!important }
+    h2 { font-size:28px!important }
+    nav, .footer-row { flex-wrap:wrap;gap:18px;justify-content:center!important }
+    nav>div:last-child { gap:14px!important;flex-wrap:wrap;justify-content:center }
+    #download { flex-direction:column }
+    #download>div { text-align:center!important }
+    .case { padding:22px 10px!important }
+    .wallpaper { height:310px!important }
+    .notch { display:none }
+    .safety-grid,.curve-grid>div:last-child { padding:22px 16px!important }
+    #curves [data-profile] { min-width:40% }
+    #curves button { padding:10px 5px }
+    #curves svg+div { flex-wrap:wrap }
+    section { padding-bottom:50px!important }
+  }
+  @media (max-width:540px) {
+    .feature-grid,.profile-grid { grid-template-columns:minmax(0,1fr)!important }
+    nav>div:last-child { font-size:13px!important }
+    .menubar { gap:4px!important }
+    .menubar>span:not(.chip):not(:last-child) { display:none }
+    footer { overflow-wrap:anywhere }
+    .pop { width:calc(100% - 10px);right:5px }
+    .pop>div { padding:12px!important }
+    .pop [data-profile] { padding:7px 2px;font-size:11px }
+  }
+</style>
+</head>
+<body>
+<div class="page" style="max-width:1120px;margin:0 auto;padding:0 32px;">
+  <!-- NAV -->
+  <nav style="display:flex;align-items:center;justify-content:space-between;padding:22px 0;">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <div style="display:flex;flex-direction:column;gap:3px;align-items:flex-start;">
+        <div style="width:19px;height:3.5px;border-radius:2px;background:oklch(0.55 0.14 155);animation:vslide 3.2s ease-in-out infinite;"></div>
+        <div style="width:11px;height:3.5px;border-radius:2px;background:oklch(0.7 0.12 155);animation:vslide 3.2s ease-in-out .4s infinite;"></div>
+        <div style="width:15px;height:3.5px;border-radius:2px;background:oklch(0.44 0.11 160);animation:vslide 3.2s ease-in-out .8s infinite;"></div>
+      </div>
+      <span style="font-family:Sora,sans-serif;font-weight:800;font-size:20px;letter-spacing:-0.5px;">ventus</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:28px;font-size:15px;font-weight:500;">
+      <a href="#features">Features</a>
+      <a href="#curves">Curves</a>
+      <a href="#profiles">Profiles</a>
+      <a href="#faq">FAQ</a>
+      <a href="#download" style="background:oklch(0.55 0.14 155);color:white;padding:9px 18px;border-radius:99px;font-weight:600;">Download</a>
+    </div>
+  </nav>
+
+  <!-- HERO -->
+  <header style="text-align:center;padding:72px 0 40px;">
+    <div style="display:inline-flex;align-items:center;gap:8px;background:oklch(0.95 0.03 155);color:oklch(0.42 0.11 155);border:1px solid oklch(0.88 0.05 155);border-radius:99px;padding:6px 14px;font-size:13px;font-weight:600;margin-bottom:24px;">
+      <span style="width:7px;height:7px;border-radius:50%;background:oklch(0.6 0.16 155);animation:vpulse 2s ease-in-out infinite;"></span>
+      Native fan control for Apple Silicon
+    </div>
+    <h1 style="font-family:Sora,sans-serif;font-size:64px;font-weight:800;letter-spacing:-2.5px;line-height:1.05;margin:0 0 20px;text-wrap:balance;">Your fans, finally<br>on speaking terms.</h1>
+    <p style="font-size:20px;line-height:1.55;color:oklch(0.45 0.02 160);max-width:620px;margin:0 auto 32px;text-wrap:pretty;">Set the fan speed you want at each temperature. Ventus monitors your Mac from the menu bar and switches profiles with your workload.</p>
+    <div style="display:flex;justify-content:center;align-items:center;gap:16px;" id="download">
+      <a href="https://buy.stripe.com/00w28r1nFfFmctw5ZTbfO00" style="display:inline-flex;align-items:center;gap:10px;background:oklch(0.32 0.05 160);color:white;padding:15px 28px;border-radius:14px;font-size:17px;font-weight:600;box-shadow:0 8px 24px oklch(0.32 0.05 160 / 0.25);">
+        <span aria-hidden="true" style="font-size:19px;">&#8595;</span> Download for Mac
+      </a>
+      <div style="font-size:14px;color:oklch(0.5 0.02 160);text-align:left;line-height:1.4;"><strong style="color:oklch(0.3 0.02 160);">$4.99</strong> one-time &middot; Installer 1.1.5<br>macOS 14+ &middot; Apple Silicon</div>
+    </div>
+  </header>
+
+  <!-- MACBOOK MOCKUP -->
+  <section id="mac-demo" aria-label="Simulated fan control" style="display:flex;justify-content:center;padding:24px 0 88px;">
+    <div class="case" style="width:780px;max-width:100%;border-radius:20px;background:linear-gradient(160deg,oklch(0.93 0.04 165),oklch(0.9 0.05 145));padding:44px 28px 24px;box-shadow:0 24px 60px oklch(0.5 0.06 155 / 0.18);overflow:hidden;">
+      <div class="zoom">
+        <div class="screen" style="perspective:1500px;width:620px;margin:0 auto;">
+          <div class="lid">
+            <div style="background:#101312;border:1px solid #2c302e;border-bottom:none;border-radius:16px 16px 0 0;padding:8px 8px 0;">
+              <div class="wallpaper" style="position:relative;background:linear-gradient(150deg,oklch(0.8 0.09 170),oklch(0.58 0.12 150) 55%,oklch(0.38 0.09 165));border-radius:9px 9px 0 0;height:376px;overflow:hidden;">
+                <div class="notch" style="position:absolute;top:0;left:50%;transform:translateX(-50%);width:86px;height:13px;background:#101312;border-radius:0 0 8px 8px;z-index:6;"></div>
+                <!-- menu bar -->
+                <div class="menubar" style="display:flex;align-items:center;justify-content:flex-end;gap:12px;background:oklch(1 0 0 / 0.55);backdrop-filter:blur(8px);padding:5px 12px;font-size:11.5px;font-weight:500;color:oklch(0.3 0.02 160);">
+                  <span class="chip"><span style="display:inline-flex;flex-direction:column;gap:1.5px;align-items:flex-start;"><span style="width:8px;height:2px;border-radius:2px;background:currentColor;animation:vslide 3.2s ease-in-out infinite;"></span><span style="width:5px;height:2px;border-radius:2px;background:currentColor;opacity:.7;animation:vslide 3.2s ease-in-out .4s infinite;"></span><span style="width:6.5px;height:2px;border-radius:2px;background:currentColor;opacity:.85;animation:vslide 3.2s ease-in-out .8s infinite;"></span></span> <span data-value="rpmL">2883</span> rpm</span>
+                  <span>&#128268;</span><span>&#128246;</span><span>Wed 9:41 AM</span>
+                </div>
+                <!-- popover -->
+                <div class="pop">
+                  <div style="background:oklch(0.99 0.003 150 / 0.92);backdrop-filter:blur(20px);border:1px solid oklch(1 0 0 / 0.7);border-radius:16px;padding:14px;box-shadow:0 18px 44px oklch(0.3 0.04 160 / 0.28);font-size:13px;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:12px;">
+          <span style="font-family:Sora,sans-serif;font-weight:700;font-size:14px;">Ventus</span>
+          <span style="font-size:11.5px;color:oklch(0.55 0.02 160);">CPU <span data-value="tempLabel">55</span>&deg;C &middot; <span data-value="watts">22.4</span> W</span>
+        </div>
+        <div style="display:flex;gap:4px;background:oklch(0.94 0.01 155);border-radius:10px;padding:3px;margin-bottom:12px;">
+          <button type="button" data-profile="quiet" aria-pressed="false" disabled>Quiet</button>
+          <button type="button" data-profile="balanced" aria-pressed="true" disabled>Balanced</button>
+          <button type="button" data-profile="performance" aria-pressed="false" disabled>Perf</button>
+          <button type="button" data-profile="auto" aria-pressed="false" disabled>Auto</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;">
+          <div style="background:oklch(0.96 0.02 155);border-radius:12px;padding:10px 12px;">
+            <div style="font-size:11px;font-weight:600;color:oklch(0.5 0.05 155);margin-bottom:2px;">FAN 1</div>
+            <div style="font-family:Sora,sans-serif;font-weight:700;font-size:19px;"><span data-value="rpmL">2883</span> <span style="font-size:11px;font-weight:500;color:oklch(0.55 0.02 160);">rpm</span></div>
+          </div>
+          <div style="background:oklch(0.96 0.02 155);border-radius:12px;padding:10px 12px;">
+            <div style="font-size:11px;font-weight:600;color:oklch(0.5 0.05 155);margin-bottom:2px;">FAN 2</div>
+            <div style="font-family:Sora,sans-serif;font-weight:700;font-size:19px;"><span data-value="rpmR">2785</span> <span style="font-size:11px;font-weight:500;color:oklch(0.55 0.02 160);">rpm</span></div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:7px;background:oklch(0.95 0.03 155);border-radius:10px;padding:8px 11px;color:oklch(0.38 0.09 155);font-size:12px;font-weight:500;line-height:1.4;">
+          <span style="animation:vpulse 2.4s ease-in-out infinite;">&#9679;</span> <span data-value="reason">Balanced &middot; Connected to power</span>
+        </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div style="width:700px;max-width:100%;margin:0 auto;height:13px;background:linear-gradient(#eef0ee,#c2c6c3);border-radius:2px 2px 14px 14px;box-shadow:0 6px 14px oklch(0.3 0.04 160/0.2);"></div>
+        <div style="width:110px;margin:0 auto;height:5px;background:linear-gradient(#c9cdca,#aeb2af);border-radius:0 0 10px 10px;"></div>
+      </div>
+      <button data-replay type="button" hidden>Replay demo</button>
+    </div>
+  </section>
+
+  <!-- FEATURE GRID -->
+  <section id="features" style="padding:24px 0 88px;">
+    <h2 style="font-family:Sora,sans-serif;font-size:38px;font-weight:800;letter-spacing:-1.5px;margin:0 0 10px;text-align:center;">Small app. Big brain.</h2>
+    <p style="text-align:center;color:oklch(0.48 0.02 160);font-size:17px;margin:0 0 44px;">See what drives each fan and adjust it to your workload.</p>
+    <div class="feature-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:18px;">
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:26px 24px;" class="feature-card">
+        <div style="width:44px;height:44px;border-radius:12px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;margin-bottom:16px;">
+          <svg width="28" height="28" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 33 15 31 24 16 34 7" stroke-dasharray="46" style="animation:vdraw 3s ease-in-out infinite;"></polyline>
+            <circle cx="34" cy="7" r="3" fill="oklch(0.45 0.13 155)" stroke="none" style="animation:vpulse 3s ease-in-out infinite;"></circle>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:17px;font-weight:700;margin:0 0 8px;letter-spacing:-0.3px;">Smarter curves</h3>
+        <p style="margin:0;font-size:14.5px;line-height:1.55;color:oklch(0.46 0.02 160);text-wrap:pretty;">Not just temperature&rarr;RPM. Hysteresis with dwell time, EMA smoothing, and slew-rate limiting mean fans ramp gently instead of oscillating around a threshold.</p>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:26px 24px;" class="feature-card">
+        <div style="width:44px;height:44px;border-radius:12px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;margin-bottom:16px;">
+          <svg width="28" height="28" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="22 4 10 23 19 23 17 36 30 16 21 16" fill="oklch(0.45 0.13 155)" stroke="none" style="animation:vpulse 2.2s ease-in-out infinite;"></polygon>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:17px;font-weight:700;margin:0 0 8px;letter-spacing:-0.3px;">Live package power</h3>
+        <p style="margin:0;font-size:14.5px;line-height:1.55;color:oklch(0.46 0.02 160);text-wrap:pretty;">See CPU, GPU and Neural Engine power in the dashboard total. Advanced users can add a power curve to the configuration. The built-in profiles use temperature curves.</p>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:26px 24px;" class="feature-card">
+        <div style="width:44px;height:44px;border-radius:12px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;margin-bottom:16px;">
+          <svg width="28" height="28" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="20" r="8" stroke-dasharray="5 4.5" style="animation:vspin 2.6s linear infinite;transform-box:fill-box;transform-origin:center;"></circle>
+            <circle cx="29" cy="20" r="8" stroke-dasharray="5 4.5" style="animation:vspin 4.2s linear infinite;transform-box:fill-box;transform-origin:center;"></circle>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:17px;font-weight:700;margin:0 0 8px;letter-spacing:-0.3px;">Differential per-fan control</h3>
+        <p style="margin:0;font-size:14.5px;line-height:1.55;color:oklch(0.46 0.02 160);text-wrap:pretty;">Set a separate mix of temperature sensors for each fan. Give more weight to the GPU for graphics work or to the CPU for builds.</p>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:26px 24px;" class="feature-card">
+        <div style="width:44px;height:44px;border-radius:12px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;margin-bottom:16px;">
+          <svg width="28" height="28" viewBox="0 0 40 40" fill="none" stroke="oklch(0.82 0.05 155)" stroke-width="3" stroke-linecap="round">
+            <line x1="7" y1="11" x2="33" y2="11"></line>
+            <line x1="7" y1="20" x2="33" y2="20"></line>
+            <line x1="7" y1="29" x2="33" y2="29"></line>
+            <circle cx="14" cy="11" r="3.5" fill="oklch(0.45 0.13 155)" stroke="none" style="animation:vslide 2.8s ease-in-out infinite;transform-box:fill-box;transform-origin:center;"></circle>
+            <circle cx="24" cy="20" r="3.5" fill="oklch(0.45 0.13 155)" stroke="none" style="animation:vslide 2.8s ease-in-out .5s infinite;transform-box:fill-box;transform-origin:center;"></circle>
+            <circle cx="11" cy="29" r="3.5" fill="oklch(0.45 0.13 155)" stroke="none" style="animation:vslide 2.8s ease-in-out 1s infinite;transform-box:fill-box;transform-origin:center;"></circle>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:17px;font-weight:700;margin:0 0 8px;letter-spacing:-0.3px;">Context profiles</h3>
+        <p style="margin:0;font-size:14.5px;line-height:1.55;color:oklch(0.46 0.02 160);text-wrap:pretty;">Quiet / Balanced / Performance / Apple auto, switched automatically by battery state, dock, running apps, games, or time of day &mdash; and it always shows why.</p>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:26px 24px;" class="feature-card">
+        <div style="width:44px;height:44px;border-radius:12px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;margin-bottom:16px;">
+          <svg width="28" height="28" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round">
+            <line x1="17" y1="7" x2="17" y2="24"></line>
+            <circle cx="17" cy="30" r="6" fill="oklch(0.45 0.13 155)" stroke="none" style="animation:vpulse 2.4s ease-in-out infinite;"></circle>
+            <line x1="26" y1="10" x2="30" y2="10" stroke="oklch(0.82 0.05 155)"></line>
+            <line x1="26" y1="17" x2="32" y2="17" stroke="oklch(0.82 0.05 155)"></line>
+            <line x1="26" y1="24" x2="29" y2="24" stroke="oklch(0.82 0.05 155)"></line>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:17px;font-weight:700;margin:0 0 8px;letter-spacing:-0.3px;">Thermal-pressure aware</h3>
+        <p style="margin:0;font-size:14.5px;line-height:1.55;color:oklch(0.46 0.02 160);text-wrap:pretty;">When system pressure is serious, Ventus uses the hardware limit to set a speed floor. A critical state or a 95&deg;C reading requests maximum speed while control is enabled.</p>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:26px 24px;" class="feature-card">
+        <div style="width:44px;height:44px;border-radius:12px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;margin-bottom:16px;">
+          <svg width="28" height="28" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="20" cy="20" r="13" style="animation:vping 2.2s ease-out infinite;transform-box:fill-box;transform-origin:center;"></circle>
+            <circle cx="20" cy="20" r="13" stroke="oklch(0.82 0.05 155)"></circle>
+            <polyline points="13 20 18 25 27 13"></polyline>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:17px;font-weight:700;margin:0 0 8px;letter-spacing:-0.3px;">Safety-first</h3>
+        <p style="margin:0;font-size:14.5px;line-height:1.55;color:oklch(0.46 0.02 160);text-wrap:pretty;">Ventus starts in observe mode. If it cannot confirm a return to Apple control, the app displays a warning and the service retries.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- CURVE EDITOR -->
+  <section id="curves" style="padding:24px 0 88px;">
+    <div class="curve-grid" style="display:grid;grid-template-columns:0.9fr 1.1fr;gap:48px;align-items:center;">
+      <div>
+        <div style="font-size:13px;font-weight:700;color:oklch(0.5 0.13 155);letter-spacing:1px;margin-bottom:12px;">CURVE EDITOR</div>
+        <h2 style="font-family:Sora,sans-serif;font-size:36px;font-weight:800;letter-spacing:-1.5px;margin:0 0 16px;line-height:1.1;">Curves that don't flip-flop.</h2>
+        <p style="font-size:16.5px;line-height:1.6;color:oklch(0.46 0.02 160);margin:0 0 16px;text-wrap:pretty;">A small drop in temperature does not immediately slow the fans. Ventus waits for a sustained drop and limits how fast the target changes.</p>
+        <p style="font-size:16.5px;line-height:1.6;color:oklch(0.46 0.02 160);margin:0;text-wrap:pretty;">Try the profiles on the sample curve. The marker shows a simulated workload.</p>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:20px;padding:22px;box-shadow:0 16px 40px oklch(0.5 0.06 155/0.1);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <span style="font-family:Sora,sans-serif;font-weight:700;font-size:14px;text-transform:capitalize;"><span data-value="profileName">Balanced</span> curve</span>
+          <span style="font-size:12px;font-weight:600;color:oklch(0.5 0.13 155);background:oklch(0.95 0.03 155);border-radius:99px;padding:4px 10px;"><span data-value="tempLabel">55</span>&deg;C &rarr; <span data-value="fanPct">22</span>% fan</span>
+        </div>
+        <svg viewBox="0 0 640 300" style="width:100%;display:block;">
+          <line x1="48" y1="20" x2="48" y2="260" stroke="oklch(0.9 0.01 155)" stroke-width="1"></line>
+          <line x1="48" y1="260" x2="620" y2="260" stroke="oklch(0.9 0.01 155)" stroke-width="1"></line>
+          <line x1="48" y1="140" x2="620" y2="140" stroke="oklch(0.94 0.01 155)" stroke-width="1" stroke-dasharray="4 5"></line>
+          <line x1="48" y1="20" x2="620" y2="20" stroke="oklch(0.94 0.01 155)" stroke-width="1" stroke-dasharray="4 5"></line>
+          <text x="40" y="264" text-anchor="end" font-size="11" fill="oklch(0.6 0.02 160)">0%</text>
+          <text x="40" y="144" text-anchor="end" font-size="11" fill="oklch(0.6 0.02 160)">50%</text>
+          <text x="40" y="26" text-anchor="end" font-size="11" fill="oklch(0.6 0.02 160)">100%</text>
+          <text x="48" y="282" font-size="11" fill="oklch(0.6 0.02 160)">30&deg;C</text>
+          <text x="334" y="282" text-anchor="middle" font-size="11" fill="oklch(0.6 0.02 160)">65&deg;C</text>
+          <text x="620" y="282" text-anchor="end" font-size="11" fill="oklch(0.6 0.02 160)">100&deg;C</text>
+          <polygon points="48,240.8 211.4,216.8 334,132.8 456.6,48.8 579.1,20 579.1,39.2 456.6,87.2 334,171.2 211.4,255.2 48,260" fill="oklch(0.6 0.14 155 / 0.09)"></polygon>
+          <polyline points="48,260 211.4,236 334,152 456.6,68 579.1,20" fill="none" stroke="oklch(0.55 0.14 155)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"></polyline>
+          <circle data-marker cx="252.3" cy="208" r="10" fill="oklch(0.55 0.14 155 / 0.2)"></circle>
+          <circle data-marker cx="252.3" cy="208" r="5" fill="oklch(0.5 0.14 155)" stroke="white" stroke-width="2"></circle>
+          <text data-marker x="252.3" y="190" text-anchor="middle" font-size="11" font-weight="700" fill="oklch(0.42 0.12 155)">you are here</text>
+        </svg>
+        <div style="display:flex;gap:6px;margin-top:12px;">
+          <button type="button" data-profile="quiet" aria-pressed="false" disabled>Quiet</button>
+          <button type="button" data-profile="balanced" aria-pressed="true" disabled>Balanced</button>
+          <button type="button" data-profile="performance" aria-pressed="false" disabled>Performance</button>
+          <button type="button" data-profile="auto" aria-pressed="false" disabled>Apple auto</button>
+        </div>
+        <div style="margin-top:10px;font-size:12px;color:oklch(0.55 0.02 160);">Shaded band = hysteresis window &middot; the marker follows a simulated workload</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- PROFILES -->
+  <section id="profiles" style="padding:24px 0 88px;">
+    <div style="text-align:center;margin-bottom:44px;">
+      <div style="font-size:13px;font-weight:700;color:oklch(0.5 0.13 155);letter-spacing:1px;margin-bottom:12px;">CONTEXT PROFILES</div>
+      <h2 style="font-family:Sora,sans-serif;font-size:36px;font-weight:800;letter-spacing:-1.5px;margin:0 0 12px;">It switches itself. And tells you why.</h2>
+      <p style="font-size:17px;color:oklch(0.46 0.02 160);max-width:560px;margin:0 auto;text-wrap:pretty;">Rules can switch profiles by power source, display, app, game or time of day. You can also pin a profile manually.</p>
+    </div>
+    <div class="profile-grid" style="display:grid;grid-template-columns:repeat(4,1fr);gap:16px;">
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:22px;display:flex;flex-direction:column;gap:10px;">
+        <div style="width:38px;height:38px;border-radius:11px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;">
+          <svg width="22" height="22" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M26 7 A 13 13 0 1 0 33 24 A 11 11 0 0 1 26 7 Z" style="animation:vpulse 3s ease-in-out infinite;"></path>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:16px;font-weight:700;margin:0;">Quiet</h3>
+        <p style="margin:0;font-size:13.5px;line-height:1.5;color:oklch(0.46 0.02 160);flex:1;">Uses lower speeds for light work and ramps up as temperatures rise.</p>
+        <div style="font-size:12px;font-weight:600;color:oklch(0.42 0.1 155);background:oklch(0.95 0.03 155);border-radius:8px;padding:7px 10px;line-height:1.4;">Auto: on battery, night hours</div>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:22px;display:flex;flex-direction:column;gap:10px;">
+        <div style="width:38px;height:38px;border-radius:11px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;">
+          <svg width="22" height="22" viewBox="0 0 40 40" fill="none" stroke="oklch(0.82 0.05 155)" stroke-width="3" stroke-linecap="round">
+            <line x1="7" y1="20" x2="33" y2="20"></line>
+            <circle cx="20" cy="20" r="4.5" fill="oklch(0.45 0.13 155)" stroke="none" style="animation:vslide 2.8s ease-in-out infinite;transform-box:fill-box;transform-origin:center;"></circle>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:16px;font-weight:700;margin:0;">Balanced</h3>
+        <p style="margin:0;font-size:13.5px;line-height:1.5;color:oklch(0.46 0.02 160);flex:1;">The everyday curve &mdash; gentle ramps, sensible headroom, no drama.</p>
+        <div style="font-size:12px;font-weight:600;color:oklch(0.42 0.1 155);background:oklch(0.95 0.03 155);border-radius:8px;padding:7px 10px;line-height:1.4;">Auto: plugged in at your desk</div>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:22px;display:flex;flex-direction:column;gap:10px;">
+        <div style="width:38px;height:38px;border-radius:11px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;">
+          <svg width="22" height="22" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round">
+            <path d="M8 28 A 14 14 0 0 1 32 28" stroke="oklch(0.82 0.05 155)"></path>
+            <line x1="20" y1="28" x2="29" y2="17" style="animation:vpulse 2.2s ease-in-out infinite;"></line>
+            <circle cx="20" cy="28" r="2.5" fill="oklch(0.45 0.13 155)" stroke="none"></circle>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:16px;font-weight:700;margin:0;">Performance</h3>
+        <p style="margin:0;font-size:13.5px;line-height:1.5;color:oklch(0.46 0.02 160);flex:1;">Requests stronger cooling earlier under sustained load.</p>
+        <div style="font-size:12px;font-weight:600;color:oklch(0.42 0.1 155);background:oklch(0.95 0.03 155);border-radius:8px;padding:7px 10px;line-height:1.4;">Auto: game or render detected</div>
+      </div>
+      <div style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:18px;padding:22px;display:flex;flex-direction:column;gap:10px;">
+        <div style="width:38px;height:38px;border-radius:11px;background:oklch(0.94 0.04 155);display:flex;align-items:center;justify-content:center;">
+          <svg width="22" height="22" viewBox="0 0 40 40" fill="none" stroke="oklch(0.45 0.13 155)" stroke-width="3" stroke-linecap="round">
+            <circle cx="20" cy="20" r="12" stroke-dasharray="6 5" style="animation:vspin 8s linear infinite;transform-box:fill-box;transform-origin:center;"></circle>
+            <circle cx="20" cy="20" r="3.5" fill="oklch(0.45 0.13 155)" stroke="none"></circle>
+          </svg>
+        </div>
+        <h3 style="font-family:Sora,sans-serif;font-size:16px;font-weight:700;margin:0;">Apple auto</h3>
+        <p style="margin:0;font-size:13.5px;line-height:1.5;color:oklch(0.46 0.02 160);flex:1;">Lets macOS manage fan speed. Select Auto in the menu bar to disarm Ventus.</p>
+        <div style="font-size:12px;font-weight:600;color:oklch(0.42 0.1 155);background:oklch(0.95 0.03 155);border-radius:8px;padding:7px 10px;line-height:1.4;">Auto: clamshell / docked mode</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SAFETY -->
+  <section style="padding:0 0 88px;">
+    <div class="safety-grid" style="background:oklch(0.3 0.04 160);color:oklch(0.95 0.01 150);border-radius:24px;padding:48px 52px;display:grid;grid-template-columns:1fr 1fr;gap:40px;align-items:center;">
+      <div>
+        <div style="font-size:13px;font-weight:700;color:oklch(0.75 0.12 155);letter-spacing:1px;margin-bottom:12px;">SAFETY FIRST</div>
+        <h2 style="font-family:Sora,sans-serif;font-size:32px;font-weight:800;letter-spacing:-1px;margin:0 0 14px;color:white;">You choose when to enable control.</h2>
+        <p style="font-size:16px;line-height:1.6;margin:0;color:oklch(0.82 0.02 155);text-wrap:pretty;">Ventus starts in observe mode. The background service keeps running if you quit the app. Select Auto in the menu bar to return control to macOS and check the result.</p>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;font-size:14.5px;">
+        <div style="display:flex;gap:12px;align-items:center;background:oklch(0.36 0.04 160);border-radius:12px;padding:14px 16px;"><span style="color:oklch(0.75 0.14 155);">&#10003;</span> Observe-only by default — arm to control</div>
+        <div style="display:flex;gap:12px;align-items:center;background:oklch(0.36 0.04 160);border-radius:12px;padding:14px 16px;"><span style="color:oklch(0.75 0.14 155);">&#10003;</span> The watchdog requests Apple control if the loop stalls</div>
+        <div style="display:flex;gap:12px;align-items:center;background:oklch(0.36 0.04 160);border-radius:12px;padding:14px 16px;"><span style="color:oklch(0.75 0.14 155);">&#10003;</span> Maximum speed requested at 95&deg;C while armed</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section id="faq" style="padding:0 0 88px;max-width:720px;margin:0 auto;">
+    <h2 style="font-family:Sora,sans-serif;font-size:34px;font-weight:800;letter-spacing:-1.5px;margin:0 0 32px;text-align:center;">Questions, answered.</h2>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+        <details style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:14px;padding:0 20px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:15.5px;padding:17px 0;list-style:none;">How do I return control to macOS?</summary>
+          <p style="margin:0 0 17px;font-size:14.5px;line-height:1.6;color:oklch(0.46 0.02 160);text-wrap:pretty;">Select Auto in the menu bar. Ventus checks that each fan returns to Apple control. If it cannot confirm the handoff, it shows a warning and retries. Quitting the app leaves the background service running.</p>
+        </details>
+        <details style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:14px;padding:0 20px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:15.5px;padding:17px 0;list-style:none;">Which Macs are supported?</summary>
+          <p style="margin:0 0 17px;font-size:14.5px;line-height:1.6;color:oklch(0.46 0.02 160);text-wrap:pretty;">Ventus runs on Apple Silicon Macs with macOS 14 or later. Fanless models such as MacBook Air can monitor temperatures. They have no fan controls.</p>
+        </details>
+        <details style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:14px;padding:0 20px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:15.5px;padding:17px 0;list-style:none;">Why does it need administrator access?</summary>
+          <p style="margin:0 0 17px;font-size:14.5px;line-height:1.6;color:oklch(0.46 0.02 160);text-wrap:pretty;">The background service needs elevated privileges to send fan commands. The menu-bar app runs as your regular user.</p>
+        </details>
+        <details style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:14px;padding:0 20px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:15.5px;padding:17px 0;list-style:none;">Does it use private APIs?</summary>
+          <p style="margin:0 0 17px;font-size:14.5px;line-height:1.6;color:oklch(0.46 0.02 160);text-wrap:pretty;">Ventus uses SMC, IOHID and IOReport. Available sensors can vary by chip and macOS version.</p>
+        </details>
+        <details style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:14px;padding:0 20px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:15.5px;padding:17px 0;list-style:none;">Does it send data from my Mac?</summary>
+          <p style="margin:0 0 17px;font-size:14.5px;line-height:1.6;color:oklch(0.46 0.02 160);text-wrap:pretty;">Sensor readings and settings stay on your Mac. Ventus can check for a new version at iventus.app. Turn off Check for updates in the menu-bar panel to disable the request.</p>
+        </details>
+        <details style="background:white;border:1px solid oklch(0.92 0.01 155);border-radius:14px;padding:0 20px;">
+          <summary style="cursor:pointer;font-weight:600;font-size:15.5px;padding:17px 0;list-style:none;">What does it cost?</summary>
+          <p style="margin:0 0 17px;font-size:14.5px;line-height:1.6;color:oklch(0.46 0.02 160);text-wrap:pretty;">$4.99 once, including updates. There is no subscription.</p>
+        </details>
+    </div>
+  </section>
+
+  <!-- FOOTER CTA -->
+  <section style="text-align:center;padding:0 0 72px;">
+    <h2 style="font-family:Sora,sans-serif;font-size:40px;font-weight:800;letter-spacing:-1.5px;margin:0 0 12px;">Cool, quiet, $4.99.</h2>
+    <p style="color:oklch(0.48 0.02 160);font-size:16px;margin:0 0 26px;">One-time purchase. No subscription, no telemetry, no drama.</p>
+    <a href="https://buy.stripe.com/00w28r1nFfFmctw5ZTbfO00" style="display:inline-flex;align-items:center;gap:10px;background:oklch(0.55 0.14 155);color:white;padding:15px 30px;border-radius:14px;font-size:17px;font-weight:600;box-shadow:0 8px 24px oklch(0.55 0.14 155/0.3);">&#63743; Download for Mac</a>
+  </section>
+
+  <footer style="border-top:1px solid oklch(0.92 0.01 155);padding:28px 0 40px;display:flex;flex-direction:column;gap:16px;font-size:13.5px;color:oklch(0.55 0.02 160);">
+    <div class="footer-row" style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <div style="display:flex;flex-direction:column;gap:2px;">
+          <div style="width:13px;height:2.5px;border-radius:2px;background:oklch(0.55 0.14 155);"></div>
+          <div style="width:8px;height:2.5px;border-radius:2px;background:oklch(0.7 0.12 155);"></div>
+          <div style="width:11px;height:2.5px;border-radius:2px;background:oklch(0.44 0.11 160);"></div>
+        </div>
+        <span style="font-family:Sora,sans-serif;font-weight:700;color:oklch(0.3 0.02 160);">ventus</span>
+        <span>&middot; &copy; 2026</span>
+      </div>
+      <div style="display:flex;gap:22px;">
+        <a href="https://github.com/pablogcloud/ventus/releases">Release notes</a>
+        <a href="https://github.com/pablogcloud/ventus/issues">Support</a>
+        <a href="/privacy.html">Privacy</a>
+      </div>
+    </div>
+    <div style="text-align:center;">Made by Pablo &middot; <a href="https://github.com/pablogcloud/ventus/tree/v1.1.5" style="font-weight:600;">Source 1.1.5 on GitHub</a></div>
+  </footer>
+</div>
+<script src="./demo.js" defer></script>
+<script src="./attribution.js" defer></script>
+<!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "85aa702875034dbaa5db53acd1ee0adb"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

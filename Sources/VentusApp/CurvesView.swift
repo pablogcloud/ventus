@@ -1,5 +1,6 @@
 import SwiftUI
 import VentusCore
+import VentusIPC
 
 struct CurvesTabView: View {
     @ObservedObject var observer: DaemonClientObserver
@@ -67,8 +68,7 @@ struct CurvesTabView: View {
             }
 
             // Any predetermined profile is editable, not just the active one.
-            // The draft holds the WHOLE config, so unsaved edits survive
-            // switching between profiles; Apply commits them all at once.
+            // Apply submits only changed curves across all edited profiles.
             HStack(spacing: 4) {
                 ForEach(editableProfiles(in: draft), id: \.self) { name in
                     VentusSegmentButton(
@@ -106,7 +106,7 @@ struct CurvesTabView: View {
                         currentTemperature: weightedTemperature(curve),
                         currentRPM: observer.status?.fans.first {
                             $0.fanIndex == selectedFan
-                        }?.actualRPM,
+                        }?.measuredRPM,
                         hysteresisGap: profile.hysteresisGapC
                     )
                     .frame(height: 300)
@@ -336,37 +336,38 @@ struct CurvesTabView: View {
     }
 
     private func revertDraft() {
-        draft = baseline
-        feedback = nil
+        loadConfig()
     }
 
     private func applyDraft() {
-        guard let draft else { return }
-        isApplying = true
+        guard let draft, let baseline else { return }
         feedback = nil
-
         do {
-            let encoded = try JSONEncoder().encode(draft)
-            let config = try JSONDecoder().decode(Config.self, from: encoded)
-            try config.validate()
-
+            let original = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(baseline))
+            let edited = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(draft))
+            try edited.validate()
+            let changes = edited.profiles.flatMap { name, profile in
+                profile.curves.compactMap { fan, curve -> CurveChange? in
+                    guard let old = original.profiles[name]?.curves[fan], old != curve else { return nil }
+                    return CurveChange(profile: name, fan: fan, expected: old, replacement: curve)
+                }
+            }
+            guard !changes.isEmpty else { return }
+            isApplying = true
             Task {
-                let success = await observer.setConfig(config)
-                if success {
-                    observer.updateConfig(config)
-                    baseline = draft
+                defer { isApplying = false }
+                if await observer.setCurves(changes) {
+                    self.baseline = draft
                     feedback = EditorFeedback(message: "Curve applied.", isSuccess: true)
                 } else {
                     feedback = EditorFeedback(
-                        message: "The daemon rejected the staged curve.",
+                        message: "Could not apply. Revert to reload the latest curves.",
                         isSuccess: false
                     )
                 }
-                isApplying = false
             }
         } catch {
             feedback = EditorFeedback(message: "Curve validation failed.", isSuccess: false)
-            isApplying = false
         }
     }
 

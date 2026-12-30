@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download Ventus</title>
+<meta name="description" content="Your Ventus download and installation instructions.">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<!-- A purchase confirmation has no business in search results. -->
+<meta name="robots" content="noindex,nofollow">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;padding:0;background:oklch(0.985 0.005 150);color:oklch(0.24 0.02 160);
+    font-family:'Instrument Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+  a{color:oklch(0.52 0.13 155);text-decoration:none}
+  a:hover{text-decoration:underline}
+  .wrap{max-width:640px;margin:0 auto;padding:64px 32px 96px}
+  .badge{display:inline-flex;align-items:center;gap:8px;background:oklch(0.95 0.03 155);
+    color:oklch(0.42 0.11 155);border:1px solid oklch(0.88 0.05 155);border-radius:99px;
+    padding:6px 14px;font-size:13px;font-weight:600;margin-bottom:22px}
+  h1{font-family:Sora,sans-serif;font-size:40px;font-weight:800;letter-spacing:-1.4px;
+    line-height:1.1;margin:0 0 14px}
+  .lede{font-size:19px;line-height:1.55;color:oklch(0.45 0.02 160);margin:0 0 36px}
+  .dl{display:inline-flex;align-items:center;gap:10px;background:oklch(0.32 0.05 160);color:#fff;
+    padding:15px 28px;border-radius:14px;font-size:17px;font-weight:600;
+    box-shadow:0 8px 24px oklch(0.32 0.05 160/0.25)}
+  .dl:hover{background:oklch(0.26 0.05 160);text-decoration:none}
+  .meta{font-size:14px;color:oklch(0.5 0.02 160);margin-top:12px}
+  h2{font-family:Sora,sans-serif;font-size:19px;font-weight:600;letter-spacing:-0.3px;margin:44px 0 12px}
+  ol,ul{padding-left:20px;margin:0}
+  li{font-size:16px;line-height:1.65;color:oklch(0.38 0.02 160);margin-bottom:8px}
+  .note{background:oklch(0.95 0.03 155);border:1px solid oklch(0.88 0.05 155);border-radius:14px;
+    padding:18px 20px;margin:28px 0}
+  .note p{margin:0;font-size:15px;line-height:1.6;color:oklch(0.32 0.06 160)}
+  code{background:oklch(0.93 0.01 160);border-radius:5px;padding:2px 6px;font-size:14px}
+  footer{margin-top:56px;padding-top:24px;border-top:1px solid oklch(0.9 0.01 160);
+    font-size:14px;color:oklch(0.55 0.02 160)}
+  .wrap { overflow-wrap:anywhere }
+  @media(max-width:480px) {
+    .wrap { padding:36px 18px 54px }
+    h1 { font-size:32px }
+    a.dl { box-sizing:border-box;max-width:100%;padding:16px 18px }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="badge">Payment received</div>
+  <h1>Thank you. Here is Ventus.</h1>
+  <p class="lede">Your receipt is on its way by email. Keep this page bookmarked — the link below
+  always points at the current version.</p>
+
+  <a class="dl" href="{{PACKAGE_URL}}" id="dl">Download Ventus 1.1.5</a>
+  <p class="meta">Developer ID signed and notarized · macOS 14 or later · Apple&nbsp;Silicon</p>
+
+  <h2>Installing</h2>
+  <ol>
+    <li>Open the downloaded <code>.pkg</code> and follow the installer.</li>
+    <li>It installs Ventus into Applications and sets up the background service that
+    talks to your fans. macOS will ask for your password once — that is the service
+    being installed, and it is the only time it asks.</li>
+    <li>Launch Ventus from Applications. It lives in the menu bar, not the Dock.</li>
+  </ol>
+
+  <div class="note">
+    <p><strong>Ventus starts in observe mode.</strong> Choose a cooling profile in
+    the menu bar to enable fan control. The background service keeps running if you
+    quit the app. To give control back to macOS, select <strong>Auto</strong> in the
+    menu bar and check for a confirmation or a recovery warning.</p>
+  </div>
+
+  <h2>If something goes wrong</h2>
+  <ul>
+    <li>If macOS says the installer cannot be opened, the download was probably interrupted —
+    download it again rather than overriding the warning. A correct Ventus package is notarized
+    and opens without any warning at all.</li>
+    <li>If the menu bar icon never appears, Ventus is running but hidden by a crowded menu bar.
+    Try removing another icon or widening the bar.</li>
+    <li>Anything else: <a href="https://github.com/pablogcloud/ventus/issues">open an issue</a>
+    and say which Mac you have. Sensor layouts differ between chips, and reports from Macs other
+    than an M2 Max are genuinely useful.</li>
+  </ul>
+
+  <h2>Refunds</h2>
+  <p style="font-size:16px;line-height:1.65;color:oklch(0.38 0.02 160);margin:0">
+  If Ventus does not do what you expected, reply to your Stripe receipt within 30 days and we refund
+  you in full. No form and no argument — but it does reach a human rather than a robot, so allow a
+  day or two for the reply.</p>
+
+  <footer>
+    <a href="/">← iventus.app</a> · <a href="/privacy.html">Privacy</a>
+  </footer>
+</div>
+<!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "85aa702875034dbaa5db53acd1ee0adb"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

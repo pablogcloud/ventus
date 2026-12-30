@@ -39,7 +39,7 @@ private final class KeyablePanel: NSPanel {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let daemonClient = DaemonClientObserver()
+    let daemonClient = DaemonClientObserver(offline: CommandLine.arguments.contains("--render-shots"))
     private lazy var sessionContext = SessionContextProvider(observer: daemonClient)
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
@@ -184,10 +184,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Keep the menu-bar readout in sync: CPU and GPU mean temperature as a
         // stacked two-line template image — half the width of inline text.
         daemonClient.$status
+            .map(MenuTemperatures.init)
+            .removeDuplicates()
             .receive(on: RunLoop.main)
-            .sink { [weak self] status in
-                let cpu = status?.sensors.first { $0.groupName == "cpu_perf" }?.meanTemp
-                let gpu = status?.sensors.first { $0.groupName == "gpu" }?.meanTemp
+            .sink { [weak self] readings in
+                let cpu = readings.cpu
+                let gpu = readings.gpu
                 guard let button = self?.statusItem?.button else { return }
                 button.image = Self.stackedTempImage(cpu: cpu, gpu: gpu)
                 button.imagePosition = .imageOnly

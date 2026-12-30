@@ -3,9 +3,9 @@ import Foundation
 /// Pure logic: evaluates auto-switch rules to determine active profile.
 /// Returns the name of the profile that should be active.
 public final class RuleEngine: Sendable {
-    private let logger: (String) -> Void
+    private let logger: @Sendable (String) -> Void
 
-    public init(logger: @escaping (String) -> Void = { _ in }) {
+    public init(logger: @escaping @Sendable (String) -> Void = { _ in }) {
         self.logger = logger
     }
 

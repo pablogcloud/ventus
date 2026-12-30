@@ -18,9 +18,6 @@ let package = Package(
             name: "VentusCore",
             dependencies: ["CVentusPrivate"],
             path: "Sources/VentusCore",
-            swiftSettings: [
-                .unsafeFlags(["-suppress-warnings"], .when(configuration: .debug)),
-            ],
             linkerSettings: [
                 .linkedFramework("IOKit"),
                 .linkedLibrary("IOReport"),
@@ -40,6 +37,15 @@ let package = Package(
             name: "VentusCoreTests",
             dependencies: ["VentusCore"],
             path: "Tests/VentusCoreTests"
+        ),
+        .testTarget(
+            name: "VentusAppTests",
+            dependencies: ["VentusApp", "VentusCore", "VentusIPC"],
+            path: "Tests/VentusAppTests"
+        ),
+        .testTarget(
+            name: "VentusDaemonTests",
+            dependencies: ["ventusd", "VentusCore", "VentusIPC"]
         ),
         .executableTarget(
             name: "ventusd",

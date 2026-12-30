@@ -15,7 +15,7 @@ mode: Ventus will never attempt hardware control there.
 - **Authorize once** — enable fan control a single time, then switch profiles
   and edit curves freely. No confirmation dialog on every action.
 - **Real die map** — the schematic is built from *your* chip: core counts and
-  GPU size come from the hardware, and every tile is a real sensor reading.
+  GPU size come from the hardware. A tile can share or average sensor readings.
 - **Curve editor** — drag points, click to add, double-click to remove.
   Quiet / Balanced / Performance are all editable.
 - **Safety first** — see below. It writes to your fans, so this is the part
@@ -72,30 +72,30 @@ without knowing how big the GPU is.
 
 Fan control means writing to the System Management Controller. That requires a
 privileged helper, so Ventus ships a small root daemon (`ventusd`) and a
-menu-bar app that talks to it over XPC. Nothing is sent anywhere — Ventus has
-**no network code at all**; it never phones home, and there is no telemetry.
+menu-bar app that talks to it over XPC. Fan readings and settings stay on your
+Mac. The app can request the latest version from iventus.app. To disable that
+request, turn off **Check for updates** in the menu-bar panel.
 
-Because you are being asked to let something run as root and drive your
-cooling, the source is public so you can read exactly what it does. The safety
-architecture is deliberate:
-
-- **Observe by default.** The daemon starts in observe mode. It reads sensors
-  and computes targets but writes nothing until you explicitly arm it.
-- **Thermal override.** Any sensor at 95 °C or a critical thermal state forces
-  fans to maximum, overriding your curves.
-- **Control-loop watchdog.** If the control loop stops running while fans are
-  forced, the daemon hands the fans back to Apple's automatic control, and on a
-  sustained stall it restores and exits so launchd can restart it cleanly.
-  Staleness is measured on a clock that excludes sleep, so a sleeping Mac is
-  never mistaken for a hung one.
-- **Verified restore.** Returning to Apple auto is read back and verified, not
-  assumed.
-- **Sleep and exit are safe.** Fans are released to Apple's control when the
-  machine sleeps and when the daemon exits or crashes.
-- **Never blind.** If the critical sensors disappear, the daemon restores auto
-  and drops to observe rather than driving fans on missing data.
-- **Clamped writes.** Every target is clamped to the fan's own hardware
-  min/max envelope, read from the hardware.
+- **Observe by default.** At startup the service checks for fans and attempts
+  to release any previous forced mode. It starts in observe mode.
+- **Manual control.** Choose a profile in the menu bar to enable control.
+  The built-in curves use temperature. You can add a power curve in the
+  configuration file. Rules can choose a profile when you select Automatic.
+- **Return to Apple control.** Select **Auto** in the menu bar or run
+  `ventusctl disarm`. Quitting the app leaves the background service running.
+  The service checks the mode of each known fan. It reports a recovery state
+  and retries if it cannot confirm the release.
+- **Thermal override.** While armed, a reading of 95 °C or more or a critical
+  system thermal state requests maximum speed on every known fan.
+- **Watchdog.** An independent timer requests Apple control if the loop stalls.
+  On a sustained stall the service attempts an emergency release and exits
+  so launchd can restart it. Its clock excludes time asleep.
+- **Sleep and wake.** The service blocks new commands during sleep. It requires
+  fresh temperature readings before resuming control.
+- **Missing readings.** A missing speed reading or sustained loss of critical
+  temperature groups triggers a return to Apple control. Thermal overrides
+  take priority during sensor recovery.
+- **Bounded targets.** The service checks each fan's hardware minimum and maximum.
 
 The armed control path has been through an adversarial safety audit, and
 changes to it are reviewed by a second model before release. That is not a
@@ -108,10 +108,9 @@ is in the commit history if you want to check it.
 
 ### Signed build (recommended)
 
-A notarized, signed build with automatic updates and one-click installation is
-available at **[ventus.app](https://ventus.app)** *(coming soon)*. Buying it
-funds continued development, and it is the easiest path — no Xcode, no
-Gatekeeper warnings, no terminal.
+Visit **[iventus.app](https://iventus.app)** for the signed installer.
+The optional update check shows a link when a new version is available.
+You choose when to download and run the installer.
 
 ### Build it yourself
 
@@ -127,14 +126,14 @@ sudo bash scripts/install.sh      # install + start the root daemon
 open ~/Applications/Ventus.app
 ```
 
-To remove it completely:
+To unload and remove the background service while preserving your settings, run
 
 ```bash
 sudo bash scripts/uninstall.sh
 ```
 
-The self-built app is ad-hoc signed, so macOS will not auto-update it and you
-may need to allow it on first launch.
+Remove the application separately. The self-built app is ad-hoc signed, so
+you may need to allow it on first launch.
 
 ### Command line
 

@@ -24,11 +24,10 @@ public final class CurveEngine {
     /// EMA state for each sensor group: (smoothedValue, lastUpdateTime)
     private var emaState: [SensorGroup: (value: Double, time: Date)] = [:]
 
-    /// Hysteresis state per fan: (lastHighTemp, belowThresholdSince)
-    private var hysteresisState: [Int: (highTemp: Double, belowSince: Date?)] = [:]
+    /// Keep the held temperature term separate from power and pressure overrides.
+    private var hysteresisState: [Int: (highTemp: Double, rpm: Double, belowSince: Date?)] = [:]
 
-    /// Last actual RPM per fan for slew limiting.
-    private var lastActualRPM: [Int: Double] = [:]
+    private var lastProfile: Profile?
 
     /// Last compute time for calculating deltaTime.
     private var lastComputeTime: Date?
@@ -40,6 +39,13 @@ public final class CurveEngine {
         self.logger = logger
     }
 
+    public func reset() {
+        lastProfile = nil
+        lastComputeTime = nil
+        hysteresisState.removeAll()
+        emaState.removeAll()
+    }
+
     /// Computes per-fan RPM targets given current sensor readings and profile.
     /// Returns array of (fan index, targetRPM, explanation) tuples.
     public func compute(
@@ -49,8 +55,17 @@ public final class CurveEngine {
         now: Date,
         thermalState: ThermalState = .nominal,
         safetyOverride: Double = 0,
-        packageWatts: Double? = nil
+        packageWatts: Double? = nil,
+        fanMaximums: [Int: Double] = [:],
+        parameters: EngineParams? = nil
     ) -> [Explanation] {
+        let params = parameters ?? EngineParams()
+        if lastProfile != profile || lastComputeTime.map({ now < $0 }) == true {
+            hysteresisState.removeAll()
+            emaState.removeAll()
+            lastProfile = profile
+            lastComputeTime = nil
+        }
         // Compute actual time delta since last compute call
         let deltaTime: Double
         if let lastTime = lastComputeTime {
@@ -66,8 +81,10 @@ public final class CurveEngine {
         // Step 2: For each fan, compute temperature curve output
         var results: [Explanation] = []
         for (fanIndex, curve) in profile.curves.sorted(by: { $0.key < $1.key }) {
-            let actual = actualRPMs[fanIndex] ?? 0
-            let maxRPM = curve.points.last?.rpm ?? 6000
+            // Unknown feedback cannot be treated as a stopped fan. The daemon
+            // releases control if a measured speed is unavailable.
+            guard let actual = actualRPMs[fanIndex], actual.isFinite, actual >= 0 else { continue }
+            let maxRPM = fanMaximums[fanIndex] ?? curve.points.last?.rpm ?? 6000
 
             // Blend inputs
             let blendedTemp = blendInputs(curve.inputMix, smoothedSensors: smoothedSensors)
@@ -103,7 +120,7 @@ public final class CurveEngine {
                 fan: fanIndex,
                 targetRPM: curveTargetRPM,
                 lastActual: actual,
-                maxSlewRPMPerS: 300.0,
+                maxSlewRPMPerS: params.maxSlewRateRPMPerS,
                 deltaTime: deltaTime
             )
 
@@ -112,9 +129,6 @@ public final class CurveEngine {
 
             // Pressure floor and safety override are hard minimums that bypass slew limiting
             let finalRPM = max(slewLimited, pressureFloor, safetyRPM)
-
-            // Cache actual for next iteration
-            lastActualRPM[fanIndex] = finalRPM
 
             let winner: String
             if safetyRPM > 0 && finalRPM == safetyRPM && safetyRPM > slewLimited {
@@ -144,7 +158,7 @@ public final class CurveEngine {
         // Step 3: Adapt tick rate based on state
         let maxTargetRPM = results.map { $0.targetRPM }.max() ?? 0
         let maxTemp = sensors.values.map { $0.max }.max() ?? 0
-        suggestedTickS = (maxTargetRPM > 4000 || maxTemp > 70) ? 1.0 : 5.0
+        suggestedTickS = (maxTargetRPM > 4000 || maxTemp > 70) ? params.hotLoadedTickS : params.coolIdleTickS
 
         return results
     }
@@ -176,12 +190,8 @@ public final class CurveEngine {
         return result
     }
 
-    /// Blends multiple sensor group readings using the input mix weights.
-    /// Returns 0 if mix is empty or no sensors matched; does NOT fabricate missing groups.
+    /// Blend present groups only. Use die readings if the selected groups are unavailable.
     private func blendInputs(_ mix: [SensorGroup: Double], smoothedSensors: [SensorGroup: Double]) -> Double {
-        let mixSum = mix.values.reduce(0, +)
-        guard mixSum > 0 else { return 0 }
-
         // Only blend groups that are actually present in smoothedSensors
         var weighted = 0.0
         var appliedWeight = 0.0
@@ -267,40 +277,21 @@ public final class CurveEngine {
         dwell: Double,
         now: Date
     ) -> Double {
-        let state = hysteresisState[fan] ?? (blendedTemp, nil)
-        var newState = state
-
-        // Ramp-up: immediate
-        if blendedTemp > state.highTemp {
-            newState.highTemp = blendedTemp
-            newState.belowSince = nil
-            hysteresisState[fan] = newState
+        guard var held = hysteresisState[fan], blendedTemp < held.highTemp else {
+            hysteresisState[fan] = (blendedTemp, targetRPM, nil)
             return targetRPM
         }
-
-        // Ramp-down: requires temp < (highTemp - gap) for at least dwell seconds
-        let threshold = state.highTemp - gap
-        if blendedTemp < threshold {
-            if let belowSince = state.belowSince {
-                let sustainedFor = now.timeIntervalSince(belowSince)
-                if sustainedFor >= dwell {
-                    newState.highTemp = blendedTemp
-                    newState.belowSince = nil
-                    hysteresisState[fan] = newState
-                    return targetRPM
-                }
-            } else {
-                newState.belowSince = now
-                hysteresisState[fan] = newState
-            }
-            // Still waiting; return current (do not ramp down yet)
-            return lastActualRPM[fan] ?? targetRPM
+        if blendedTemp >= held.highTemp - gap {
+            held.belowSince = nil
         } else {
-            // Above threshold again; reset dwell timer
-            newState.belowSince = nil
-            hysteresisState[fan] = newState
-            return targetRPM
+            if held.belowSince == nil { held.belowSince = now }
+            if now.timeIntervalSince(held.belowSince ?? now) >= dwell {
+                hysteresisState[fan] = (blendedTemp, targetRPM, nil)
+                return targetRPM
+            }
         }
+        hysteresisState[fan] = held
+        return held.rpm
     }
 
     /// Computes thermal pressure floor.

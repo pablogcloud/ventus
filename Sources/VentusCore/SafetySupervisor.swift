@@ -1,5 +1,5 @@
 import Foundation
-import os.log
+import os
 
 /// Safety state machine that sits above the curve engine.
 /// Enforces hard override, observe/armed gating, and watchdogs.
@@ -8,91 +8,46 @@ public final class SafetySupervisor: Sendable {
     /// Thermal emergency: any sensor ≥95°C or thermal state critical.
     private let thermalThresholdC = 95.0
 
-    private let logger: (String) -> Void
+    private struct State: Sendable {
+        var armed: Bool
+        var thermalOverride = false
+        var lastHeartbeatUptime: TimeInterval?
+    }
 
-    /// If false, engine commands are computed but never written.
-    private var armed: Bool = false
+    private let state: OSAllocatedUnfairLock<State>
+    private let logger: @Sendable (String) -> Void
 
-    /// Thermal override in effect.
-    private var thermalOverride: Bool = false
-
-    /// Last heartbeat time from the control loop.
-    private var lastHeartbeat: Date?
-
-    /// Uptime stamp of the last heartbeat (excludes time asleep). This is what
-    /// stall detection compares against; `lastHeartbeat` is retained only as
-    /// informational wall-clock context.
-    private var lastHeartbeatUptime: TimeInterval?
-
-    /// FIX #9: Thread-safety lock for mutable state
-    private let lock = NSLock()
-
-    public init(armed: Bool = false, logger: @escaping (String) -> Void = { _ in }) {
-        self.armed = armed
+    public init(armed: Bool = false, logger: @escaping @Sendable (String) -> Void = { _ in }) {
+        state = OSAllocatedUnfairLock(initialState: State(armed: armed))
         self.logger = logger
     }
 
-    /// Sets observe/armed mode.
     public func setArmed(_ newArmed: Bool) {
-        lock.withLock {
-            armed = newArmed
-            logger("[SafetySupervisor] Armed mode: \(armed)")
-        }
+        state.withLock { $0.armed = newArmed }
+        logger("[SafetySupervisor] Armed mode: \(newArmed)")
     }
 
-    /// Returns whether the supervisor allows hardware writes.
     public func canWrite() -> Bool {
-        return lock.withLock {
-            return armed && !thermalOverride
-        }
+        state.withLock { $0.armed && !$0.thermalOverride }
     }
 
-    /// Records a heartbeat from the control loop.
-    /// FIX #9: Thread-safe heartbeat recording
     public func recordHeartbeat(_ now: Date) {
-        lock.withLock {
-            lastHeartbeat = now
-            lastHeartbeatUptime = ControlLoopWatchdog.uptimeSeconds()
-        }
+        state.withLock { $0.lastHeartbeatUptime = ControlLoopWatchdog.uptimeSeconds() }
     }
 
-    /// Checks if the watchdog has detected a stall (>threshold seconds since heartbeat).
-    ///
-    /// Staleness is measured against the recorded heartbeat's UPTIME stamp, not
-    /// the wall clock, for the same reason as ControlLoopWatchdog: system sleep
-    /// advances wall time while the control loop is frozen, and treating that as
-    /// a stall killed the daemon on every wake. This path is not currently wired
-    /// into the kill decision, but it must not become a way to reintroduce that
-    /// bug. `now` is retained for source compatibility and ignored.
     public func isControlLoopStalled(now: Date, threshold: TimeInterval = 10.0) -> Bool {
-        return lock.withLock {
-            guard let last = lastHeartbeatUptime else { return false }
+        state.withLock {
+            guard let last = $0.lastHeartbeatUptime else { return false }
             return ControlLoopWatchdog.uptimeSeconds() - last > threshold
         }
     }
 
-    /// Updates thermal override based on sensor readings and thermal state.
     public func updateThermalOverride(sensors: [SensorGroup: GroupReading], thermalState: ThermalState) {
-        lock.withLock {
-            let maxTemp = sensors.values.map { $0.max }.max() ?? 0
-            let thermalEmergency = maxTemp >= thermalThresholdC || thermalState == .critical
-
-            if thermalEmergency && !thermalOverride {
-                thermalOverride = true
-                logger("[SafetySupervisor] THERMAL OVERRIDE: maxTemp=\(maxTemp)°C or critical state")
-            } else if !thermalEmergency && thermalOverride {
-                thermalOverride = false
-                logger("[SafetySupervisor] Thermal override cleared")
-            }
-        }
+        _ = thermalDecision(sensors: sensors, thermalState: thermalState)
     }
 
-    /// Returns the required safety override RPM value (100% of max) or 0 if no override.
     public func getSafetyOverrideRPM(maxRPM: Double, sensors: [SensorGroup: GroupReading], thermalState: ThermalState) -> Double {
-        updateThermalOverride(sensors: sensors, thermalState: thermalState)
-        return lock.withLock {
-            return thermalOverride ? maxRPM : 0
-        }
+        thermalDecision(sensors: sensors, thermalState: thermalState) == .forceMax ? maxRPM : 0
     }
 
     /// Explicit thermal decision. Callers MUST branch on this, never on
@@ -105,8 +60,18 @@ public final class SafetySupervisor: Sendable {
 
     /// Evaluates thermal state into an explicit decision (no sentinel value).
     public func thermalDecision(sensors: [SensorGroup: GroupReading], thermalState: ThermalState) -> ThermalDecision {
-        updateThermalOverride(sensors: sensors, thermalState: thermalState)
-        return lock.withLock { thermalOverride ? .forceMax : .normal }
+        let peak = sensors.values.lazy.map(\.max).max() ?? 0
+        let emergency = peak >= thermalThresholdC || thermalState == .critical
+        let changed = state.withLock { state in
+            let previous = state.thermalOverride
+            state.thermalOverride = emergency
+            return previous != emergency
+        }
+        if changed {
+            logger(emergency ? "[SafetySupervisor] Thermal override, peak \(peak) C" :
+                "[SafetySupervisor] Thermal override cleared")
+        }
+        return emergency ? .forceMax : .normal
     }
 }
 
@@ -123,10 +88,7 @@ public final class ControlLoopWatchdog: Sendable {
     /// killed the daemon on EVERY wake (1436 times in one log). launchd
     /// restarted it, and startup forces observe mode, so the user's armed
     /// profile was silently forgotten after every sleep.
-    private var lastHeartbeat: TimeInterval
-    private let logger: (String) -> Void
-    /// FIX #9: Lock for thread-safe heartbeat access
-    private let lock = NSLock()
+    private let lastHeartbeat: OSAllocatedUnfairLock<TimeInterval>
 
     /// Monotonic seconds since boot, EXCLUDING time spent asleep.
     public static func uptimeSeconds() -> TimeInterval {
@@ -135,31 +97,24 @@ public final class ControlLoopWatchdog: Sendable {
 
     public init(stallThresholdS: TimeInterval = 10.0, logger: @escaping (String) -> Void = { _ in }) {
         self.stallThresholdS = stallThresholdS
-        self.lastHeartbeat = Self.uptimeSeconds()
-        self.logger = logger
+        lastHeartbeat = OSAllocatedUnfairLock(initialState: Self.uptimeSeconds())
     }
 
     /// Records a heartbeat from the control loop (no parameter — uses current time).
     public func recordHeartbeat() {
-        lock.withLock {
-            lastHeartbeat = Self.uptimeSeconds()
-        }
+        lastHeartbeat.withLock { $0 = Self.uptimeSeconds() }
     }
 
     /// Checks if the loop is stalled. `now` is accepted for source
     /// compatibility but ignored: staleness is measured on the sleep-excluding
     /// uptime clock so sleep can never be mistaken for a stall.
     public func isStalled(now: Date) -> Bool {
-        return lock.withLock {
-            return Self.uptimeSeconds() - lastHeartbeat > stallThresholdS
-        }
+        secondsSinceHeartbeat(now: now) > stallThresholdS
     }
 
     /// Returns seconds since last heartbeat (uptime clock, excludes sleep).
     public func secondsSinceHeartbeat(now: Date) -> TimeInterval {
-        return lock.withLock {
-            return Self.uptimeSeconds() - lastHeartbeat
-        }
+        lastHeartbeat.withLock { Self.uptimeSeconds() - $0 }
     }
 }
 
@@ -171,19 +126,13 @@ public final class ControlLoopWatchdog: Sendable {
 public final class SelfCPUWatchdog: Sendable {
     private let cpuThreshold = 0.05
     private let windowS = 60.0
-    private let logger: (String) -> Void
+    private let samples = OSAllocatedUnfairLock(initialState: [(timestamp: Date, rusageSecs: Double)]())
 
-    private var readings: [(timestamp: Date, rusageSecs: Double)] = []
-    /// FIX #9: Lock for thread-safe readings access
-    private let lock = NSLock()
-
-    public init(logger: @escaping (String) -> Void = { _ in }) {
-        self.logger = logger
-    }
+    public init(logger: @escaping (String) -> Void = { _ in }) {}
 
     /// Records a CPU usage sample (accumulated user + system seconds from rusage).
     public func recordSample(_ rusageSecs: Double, at now: Date) {
-        lock.withLock {
+        samples.withLock { readings in
             readings.append((now, rusageSecs))
 
             // Keep only samples within the window
@@ -194,7 +143,7 @@ public final class SelfCPUWatchdog: Sendable {
 
     /// Checks if the daemon is using >5% CPU sustained over the window.
     public func isHighCPU(now: Date) -> Bool {
-        return lock.withLock {
+        return samples.withLock { readings in
             guard readings.count >= 2 else { return false }
 
             let oldest = readings.first!
@@ -211,7 +160,7 @@ public final class SelfCPUWatchdog: Sendable {
 
     /// Returns the measured CPU percent (for logging/debugging).
     public func measureCPUPercent(now: Date) -> Double {
-        return lock.withLock {
+        return samples.withLock { readings in
             guard readings.count >= 2 else { return 0 }
 
             let oldest = readings.first!
@@ -223,16 +172,5 @@ public final class SelfCPUWatchdog: Sendable {
             let cpuUsageS = newest.rusageSecs - oldest.rusageSecs
             return cpuUsageS / elapsedS
         }
-    }
-}
-
-// MARK: - NSLock convenience extension
-
-extension NSLock {
-    /// Performs a closure while holding the lock.
-    func withLock<T>(_ block: () throws -> T) rethrows -> T {
-        lock()
-        defer { unlock() }
-        return try block()
     }
 }

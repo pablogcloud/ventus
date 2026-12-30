@@ -13,17 +13,33 @@ import Foundation
 /// amount it cannot actually set — a button reading "Tip $20" that opens a page
 /// defaulting to something else is worse than no number at all.
 ///
-/// To make the slider bind real prices, create four Shop items on Ko-fi priced
-/// $5 / $10 / $20 / $35, then paste each item's code — the part after
-/// `ko-fi.com/s/` in its share link — into `shopItemCodes`.
+/// The four items exist, priced $5 / $10 / $20 / $35, each a fixed-price digital
+/// item that redirects the buyer to the repo. A code is the part after
+/// `ko-fi.com/s/` in an item's share link; re-create an item and its code
+/// changes, so `shopItemCodes` is the one place to update.
 enum KofiLinks {
     static let profile = URL(string: "https://ko-fi.com/pablogv")!
 
     /// The tip tiers, which are also the cup's four keyframes.
     static let tiers = [5, 10, 20, 35]
 
-    /// Tier amount → Ko-fi Shop item code. Empty until the items exist.
-    static let shopItemCodes: [Int: String] = [:]
+    /// Index of the tier an arbitrary amount snaps to. The slider position, the
+    /// number on the button and the checkout URL are all derived from this one
+    /// value, so they cannot drift apart — see `TipJarView`.
+    static func nearestTierIndex(to amount: Double) -> Int {
+        let nearest = tiers.enumerated().min {
+            abs(Double($0.element) - amount) < abs(Double($1.element) - amount)
+        }
+        return nearest?.offset ?? 1
+    }
+
+    /// Tier amount → Ko-fi Shop item code.
+    static let shopItemCodes: [Int: String] = [
+        5: "5e21386548",
+        10: "045ca2cb46",
+        20: "2f976dda9d",
+        35: "b742f3cd7c",
+    ]
 
     /// True when this tier resolves to a fixed-price checkout rather than the
     /// generic profile page.

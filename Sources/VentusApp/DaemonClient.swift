@@ -1,499 +1,352 @@
 import Combine
 import Foundation
 import VentusCore
+import VentusIPC
 import os.log
 
 let appLog = Logger(subsystem: "com.formm.ventus.app", category: "client")
-
-// Debug builds only: also write to a readable file (os_log isn't captured for
-// this ad-hoc app). Release builds ship with this compiled to a no-op.
-enum DebugFile {
-    #if DEBUG
-    static let url = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("ventus-app-debug.log")
-    #endif
-
-    static func write(_ s: String) {
-        #if DEBUG
-        let line = "\(Date().timeIntervalSince1970) \(s)\n"
-        guard let d = line.data(using: .utf8) else { return }
-        if let fh = try? FileHandle(forWritingTo: url) {
-            fh.seekToEndOfFile(); try? fh.write(contentsOf: d); try? fh.close()
-        } else {
-            try? d.write(to: url)
-        }
-        #endif
-    }
-}
-
-// MARK: - Local XPC Protocol Redeclaration
-
-@objc protocol VentusXPCProtocol {
-    func getStatus(reply: @escaping (Data) -> Void)
-    func getConfig(reply: @escaping (Data) -> Void)
-    func setConfig(_ configData: Data, reply: @escaping (Data) -> Void)
-    func setProfile(_ profileName: String, reply: @escaping (Data) -> Void)
-    func setAutoProfile(reply: @escaping (Data) -> Void)
-    func setSessionContext(_ contextData: Data, reply: @escaping (Data) -> Void)
-    func setRules(_ rulesData: Data, reply: @escaping (Data) -> Void)
-    func arm(reply: @escaping (Data) -> Void)
-    func disarm(reply: @escaping (Data) -> Void)
-    func setAppleAuto(reply: @escaping (Data) -> Void)
-}
-
-struct XPCResult: Codable {
-    let success: Bool
-    let error: String?
-    let data: String?
-}
-
-// MARK: - Observable Daemon State
+typealias TelemetrySnapshot = VentusIPC.TelemetrySnapshot
 
 @MainActor
 final class DaemonClientObserver: NSObject, ObservableObject {
     @Published var status: TelemetrySnapshot?
+    // Keep the window while the dashboard is closed. The published status
+    // invalidates its view once, after this sample has been recorded.
+    private(set) var history = ThermalHistory()
     @Published var isConnected = false
     @Published var config: Config?
     @Published var errorMessage: String?
-
+    let offline: Bool
     private var client: DaemonClient?
 
-    override init() {
-        super.init()
-        setupClient()
-    }
+    override convenience init() { self.init(offline: false) }
 
-    /// Builds an observer that never talks to the daemon. Used by the offscreen
-    /// documentation renderer: with a live client the 2s poll would overwrite
-    /// the fixed sample telemetry mid-render and the screenshots would show
-    /// whatever this machine happened to be doing.
     init(offline: Bool) {
+        self.offline = offline
         super.init()
-        if !offline { setupClient() }
+        guard !offline else { return }
+        let client = DaemonClient(observer: self)
+        self.client = client
+        client.startPolling()
     }
 
-    private func setupClient() {
-        client = DaemonClient(observer: self)
-        Task {
-            await client?.connect()
-            await client?.startPolling()
+    func updateStatus(_ incoming: TelemetrySnapshot) {
+        if let current = status {
+            if let id = incoming.instance, current.instance == id,
+               let new = incoming.sequence, let previous = current.sequence {
+                guard new > previous else { return }
+            } else if incoming.instance == current.instance && incoming.timestamp <= current.timestamp {
+                return
+            }
         }
+        history.record(incoming)
+        status = incoming
+        if errorMessage != nil { errorMessage = nil }
     }
 
-    func updateStatus(_ status: TelemetrySnapshot) {
-        // Monotonic: never let an OLDER snapshot overwrite a newer one. A poll
-        // whose XPC call started before a control mutation can complete after
-        // the mutation's own status apply; without this guard its late,
-        // pre-mutation snapshot would clobber the fresh one and briefly flash
-        // the previous profile (Grok residual-race finding). timestamp is
-        // daemon-stamped per publish.
-        if let current = self.status, status.timestamp < current.timestamp { return }
-        self.status = status
-        errorMessage = nil
-    }
-
-    func updateConfig(_ config: Config) {
-        self.config = config
-    }
-
-    func setError(_ message: String?) {
-        errorMessage = message
+    func updateConfig(_ incoming: Config) {
+        if config != incoming { config = incoming }
     }
 
     func setConnected(_ connected: Bool) {
-        isConnected = connected
+        if isConnected != connected { isConnected = connected }
     }
 
-    func clearStatus() {
-        status = nil
+    func disconnected() {
+        setConnected(false)
+        history.record(nil)
+        if status != nil { status = nil }
+        errorMessage = "Waiting for the Ventus service. Fan state is unverified."
     }
 
-    func setProfile(_ profileName: String) async -> Bool {
-        DebugFile.write("setProfile \(profileName) called")
-        guard status?.isFanControlAvailable ?? true else {
-            appLog.log("setProfile blocked: fanControl unavailable"); return false
-        }
-        guard let client else { appLog.log("setProfile: no client"); return false }
-        let ok = await client.setProfile(profileName)
-        // Keep the local snapshot honest: anything reading config.pinnedProfile
-        // (the Auto card, the curves editor) would otherwise still believe the
-        // pre-click state for the rest of the session.
-        if ok { config?.pinnedProfile = profileName }
-        if let snap = await client.getStatus() { updateStatus(snap) }   // apply synchronously (monotonic) so observer.status is current before we return
-        appLog.log("observer.setProfile result=\(ok)")
-        return ok
+    func setProfile(_ name: String) async -> Bool {
+        guard status?.isFanControlAvailable == true, let client else { return false }
+        return await client.setProfile(name)
     }
 
-    /// Hands profile selection back to the rules.
+    func activateProfile(_ name: String) async -> Bool {
+        guard status?.isFanControlAvailable == true, let client else { return false }
+        return await client.activateProfile(name)
+    }
+
     func setAutoProfile() async -> Bool {
-        DebugFile.write("setAutoProfile called")
-        guard status?.isFanControlAvailable ?? true else {
-            appLog.log("setAutoProfile blocked: fanControl unavailable"); return false
-        }
-        guard let client else { appLog.log("setAutoProfile: no client"); return false }
-        let ok = await client.setAutoProfile()
-        if ok { config?.pinnedProfile = nil }
-        if let snap = await client.getStatus() { updateStatus(snap) }
-        appLog.log("observer.setAutoProfile result=\(ok)")
-        return ok
+        guard status?.isFanControlAvailable == true, let client else { return false }
+        return await client.setAutoProfile()
     }
 
-    /// Writes just the rules. Narrow on purpose — see `setRules` in the XPC
-    /// protocol for why a whole-config write is unsafe from this client.
     func setRules(_ rules: RulesConfig) async -> Bool {
         guard let client else { return false }
-        let ok = await client.setRules(rules)
-        if ok {
-            config?.rules = rules
-            if let snap = await client.getStatus() { updateStatus(snap) }
-        }
-        return ok
+        return await client.setRules(rules)
     }
 
-    /// Fire-and-forget: a dropped context push just ages out, and the daemon
-    /// already treats a stale context as "don't trust session triggers". No
-    /// status refetch — this runs every few seconds and the 2s poll covers it.
+    func setCurves(_ changes: [CurveChange]) async -> Bool {
+        guard status?.isFanControlAvailable == true, let client else { return false }
+        return await client.setCurves(changes)
+    }
+
     func pushSessionContext(_ context: SessionContext) async {
-        guard let client else { return }
-        _ = await client.setSessionContext(context)
+        _ = await client?.setSessionContext(context)
     }
 
-    func arm() async -> Bool {
-        DebugFile.write("arm called")
-        guard status?.isFanControlAvailable ?? true else {
-            appLog.log("arm blocked: fanControl unavailable"); return false
+    func disarm() async -> Bool { await client?.disarm() ?? false }
+}
+
+/// A reply, cancellation, disconnect or deadline can finish an operation.
+/// Cancellation is allowed to arrive before the continuation is installed.
+final class XPCReply: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data?, Never>?
+    private var finished = false
+
+    func install(_ continuation: CheckedContinuation<Data?, Never>) -> Bool {
+        let installed = lock.withLock {
+            guard !finished else { return false }
+            self.continuation = continuation
+            return true
         }
-        guard let client else { appLog.log("arm: no client"); return false }
-        let ok = await client.arm()
-        if let snap = await client.getStatus() { updateStatus(snap) }   // apply synchronously (monotonic) so observer.status is current before we return
-        appLog.log("observer.arm result=\(ok)")
-        return ok
+        if !installed { continuation.resume(returning: nil) }
+        return installed
     }
 
-    func disarm() async -> Bool {
-        guard let client else { return false }
-        let ok = await client.disarm()
-        if let snap = await client.getStatus() { updateStatus(snap) }
-        return ok
-    }
-
-    func setAppleAuto() async -> Bool {
-        guard status?.isFanControlAvailable ?? true else { return false }
-        guard let client else { return false }
-        let ok = await client.setAppleAuto()
-        if let snap = await client.getStatus() { updateStatus(snap) }
-        return ok
-    }
-
-    func setConfig(_ config: Config) async -> Bool {
-        guard status?.isFanControlAvailable ?? true else { return false }
-        guard let client else { return false }
-        return await client.setConfig(config)
+    func finish(_ data: Data?) {
+        let waiting = lock.withLock { () -> CheckedContinuation<Data?, Never>? in
+            guard !finished else { return nil }
+            finished = true
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume(returning: data)
     }
 }
 
-// MARK: - XPC Connection Manager
-
-actor DaemonClient {
-    nonisolated(unsafe) private weak var observer: DaemonClientObserver?
+/// All connection changes are serialized by the main actor. Only the polling
+/// task opens a new connection. A failed RPC never recursively starts a retry.
+@MainActor
+final class DaemonClient {
+    private weak var observer: DaemonClientObserver?
+    private let makeConnection: () -> NSXPCConnection
+    private let timeout: TimeInterval
+    private let pollInterval: TimeInterval
     private var connection: NSXPCConnection?
-    private let serviceName = "com.formm.ventus.daemon"
-    private var reconnectAttempts = 0
-    private let maxReconnectAttempts = 5
+    private var generation: UInt64 = 0
+    private var pending: [UUID: XPCReply] = [:]
+    private var loadedRevision: UInt64?
+    private var needsConfig = true
+    private var pollTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var refreshAgain = false
+    var hasConnection: Bool { connection != nil }
 
-    init(observer: DaemonClientObserver) {
+    init(observer: DaemonClientObserver, timeout: TimeInterval = 5, pollInterval: TimeInterval = 2,
+         makeConnection: @escaping () -> NSXPCConnection = {
+             NSXPCConnection(machServiceName: "com.formm.ventus.daemon", options: .privileged)
+         }) {
         self.observer = observer
+        self.timeout = timeout
+        self.pollInterval = pollInterval
+        self.makeConnection = makeConnection
     }
 
-    nonisolated private func updateObserver(
-        action: @MainActor @escaping (DaemonClientObserver) -> Void
-    ) {
-        guard let observer else { return }
-        Task { @MainActor in
-            action(observer)
-        }
-    }
-
-    func connect() async {
-        let connection = NSXPCConnection(machServiceName: serviceName, options: .privileged)
-        connection.remoteObjectInterface = NSXPCInterface(with: VentusXPCProtocol.self)
-        connection.invalidationHandler = { [weak self] in
-            Task { await self?.handleDisconnection() }
-        }
-        connection.interruptionHandler = { [weak self] in
-            Task { await self?.handleDisconnection() }
-        }
-        connection.resume()
-        self.connection = connection
-
-        // Confirm the connection actually works before declaring it up: a
-        // resumed NSXPCConnection to a dead service still "succeeds" until the
-        // first call fails.
-        if let status = await getStatus() {
-            reconnectAttempts = 0   // healthy — reset the backoff counter
-            updateObserver {
-                $0.setConnected(true)
-                $0.setError(nil)
-            }
-            _ = await getConfig()
-            _ = status
-        } else {
-            await handleDisconnection()
-        }
-    }
-
-    private func handleDisconnection() async {
-        updateObserver {
-            $0.setConnected(false)
-            $0.clearStatus()
-        }
-
-        // Local daemon: NEVER give up permanently — the daemon can be restarted
-        // (reinstall, crash-recovery) at any time and the app must self-heal
-        // whenever it comes back. Back off up to a cap, then keep retrying at
-        // that cap forever. (The old code stopped after 5 tries AND never reset
-        // the counter on success, so a few daemon restarts wedged the app until
-        // relaunch.)
+    deinit {
+        pollTask?.cancel()
+        refreshTask?.cancel()
         connection?.invalidate()
-        connection = nil
-        reconnectAttempts += 1
-        let backoffSeconds = min(pow(2.0, Double(reconnectAttempts)), 8.0)
-        if reconnectAttempts == maxReconnectAttempts {
-            updateObserver {
-                $0.setError("Waiting for the Ventus daemon… (retrying)")
+        pending.values.forEach { $0.finish(nil) }
+    }
+
+    func startPolling() {
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            var delay = 0.0
+            while !Task.isCancelled, let self, self.observer != nil {
+                let ok = await self.pollOnce()
+                delay = ok ? self.pollInterval : min(8, max(self.pollInterval, delay * 2))
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
         }
-        try? await Task.sleep(nanoseconds: UInt64(backoffSeconds * 1_000_000_000))
-        await connect()
+    }
+
+    func pollOnce() async -> Bool {
+        if connection == nil { openConnection() }
+        return await refresh()
+    }
+
+    func openConnection() {
+        guard connection == nil else { return }
+        generation &+= 1
+        let id = generation
+        let new = makeConnection()
+        new.remoteObjectInterface = NSXPCInterface(with: VentusXPCProtocol.self)
+        let disconnected: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.disconnect(id) }
+        }
+        new.invalidationHandler = disconnected
+        new.interruptionHandler = disconnected
+        connection = new
+        needsConfig = true
+        new.resume()
+    }
+
+    private func disconnect(_ id: UInt64) {
+        guard generation == id, let old = connection else { return }
+        generation &+= 1
+        connection = nil
+        old.invalidationHandler = nil
+        old.interruptionHandler = nil
+        old.invalidate()
+        pending.values.forEach { $0.finish(nil) }
+        pending.removeAll()
+        loadedRevision = nil
+        observer?.disconnected()
+    }
+
+    private typealias Invocation = (VentusXPCProtocol, @escaping (Data) -> Void) -> Void
+
+    private func request<T: Decodable>(_ type: T.Type, _ invoke: Invocation) async -> T? {
+        guard let connection, !Task.isCancelled else { return nil }
+        let epoch = generation
+        let key = UUID()
+        let reply = XPCReply()
+        pending[key] = reply
+        defer { pending.removeValue(forKey: key) }
+        let deadline = DispatchWorkItem { reply.finish(nil) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
+        defer { deadline.cancel() }
+
+        let data: Data? = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard reply.install(continuation) else { return }
+                guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
+                    reply.finish(nil)
+                }) as? VentusXPCProtocol else {
+                    reply.finish(nil)
+                    return
+                }
+                invoke(proxy) { reply.finish($0) }
+            }
+        } onCancel: {
+            reply.finish(nil)
+        }
+        guard !Task.isCancelled, generation == epoch else { return nil }
+        guard let data, let result = try? JSONDecoder().decode(type, from: data) else {
+            disconnect(epoch)
+            return nil
+        }
+        return result
     }
 
     func getStatus() async -> TelemetrySnapshot? {
-        guard let proxy = connection?.remoteObjectProxyWithErrorHandler({ [weak self] error in
-            appLog.log("getStatus XPC ERROR: \(error.localizedDescription, privacy: .public)")
-            self?.updateObserver {
-                $0.setError("Connection error: \(error.localizedDescription)")
-            }
-        }) as? VentusXPCProtocol else {
-            appLog.log("getStatus: no proxy (connection nil)")
-            return nil
-        }
-
-        return await withCheckedContinuation { continuation in
-            proxy.getStatus { [weak self] data in
-                do {
-                    let snapshot = try JSONDecoder().decode(TelemetrySnapshot.self, from: data)
-                    DebugFile.write("poll mode=\(snapshot.mode) profile=\(snapshot.activeProfile) fanCtl=\(snapshot.isFanControlAvailable)")
-                    self?.updateObserver { $0.updateStatus(snapshot) }
-                    continuation.resume(returning: snapshot)
-                } catch {
-                    appLog.log("poll: DECODE ERROR \(String(describing: error), privacy: .public)")
-                    self?.updateObserver { $0.setError("Decode error: \(error)") }
-                    continuation.resume(returning: nil)
-                }
-            }
-        }
+        await request(TelemetrySnapshot.self) { $0.getStatus(reply: $1) }
     }
 
     func getConfig() async -> Config? {
-        guard let proxy = connection?.remoteObjectProxyWithErrorHandler({ _ in })
-            as? VentusXPCProtocol
-        else {
-            return nil
-        }
+        await request(Config.self) { $0.getConfig(reply: $1) }
+    }
 
-        return await withCheckedContinuation { continuation in
-            proxy.getConfig { [weak self] data in
-                do {
-                    let config = try JSONDecoder().decode(Config.self, from: data)
-                    self?.updateObserver { $0.updateConfig(config) }
-                    continuation.resume(returning: config)
-                } catch {
-                    continuation.resume(returning: nil)
-                }
+    private func refresh() async -> Bool {
+        guard let snapshot = await getStatus(), let observer else { return false }
+        observer.updateStatus(snapshot)
+        guard let latest = observer.status else { return false }
+        let revision = latest.configRevision
+        if needsConfig || loadedRevision != revision {
+            guard let config = await getConfig() else { return false }
+            if observer.status?.configRevision == revision {
+                observer.updateConfig(config)
+                loadedRevision = revision
+                needsConfig = false
             }
+        }
+        observer.setConnected(true)
+        return true
+    }
+
+    /// A status read must never hold the next user action behind a lost reply.
+    private func scheduleRefresh() {
+        if refreshTask != nil {
+            refreshAgain = true
+            return
+        }
+        refreshTask = Task { [weak self] in
+            guard let self else { return }
+            repeat {
+                self.refreshAgain = false
+                _ = await self.refresh()
+            } while self.refreshAgain && !Task.isCancelled
+            self.refreshTask = nil
         }
     }
 
-    func setConfig(_ config: Config) async -> Bool {
-        guard let proxy = connection?.remoteObjectProxyWithErrorHandler({ _ in })
-            as? VentusXPCProtocol
-        else {
-            return false
+    private func control(_ invoke: Invocation) async -> Bool {
+        let result = await request(XPCResult.self, invoke)
+        if result != nil {
+            needsConfig = true
+            scheduleRefresh()
         }
-
-        do {
-            let data = try JSONEncoder().encode(config)
-            return await withCheckedContinuation { continuation in
-                proxy.setConfig(data) { resultData in
-                    do {
-                        let result = try JSONDecoder().decode(XPCResult.self, from: resultData)
-                        continuation.resume(returning: result.success)
-                    } catch {
-                        continuation.resume(returning: false)
-                    }
-                }
-            }
-        } catch {
-            return false
-        }
+        if let error = result?.error { observer?.errorMessage = error }
+        return result?.success == true
     }
 
-    /// Resumes a continuation exactly once even if both the XPC reply and the
-    /// connection error handler fire.
-    private final class OnceFlag: @unchecked Sendable {
-        private let lock = NSLock()
-        private var fired = false
-        func tryFire() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            if fired { return false }
-            fired = true
-            return true
-        }
+    func setProfile(_ name: String) async -> Bool {
+        await control { $0.setProfile(name, reply: $1) }
     }
 
-    /// One control call whose continuation is GUARANTEED to resume: XPC invokes
-    /// either the reply block or the connection error handler — the previous
-    /// per-method pattern ignored the error handler, so a dropped connection
-    /// leaked the continuation and stalled the app's control-transaction chain
-    /// forever.
-    private func controlCall(
-        _ invoke: (VentusXPCProtocol, @escaping (Data) -> Void) -> Void
-    ) async -> Bool {
-        let once = OnceFlag()
-        return await withCheckedContinuation { continuation in
-            guard let proxy = connection?.remoteObjectProxyWithErrorHandler({ _ in
-                if once.tryFire() { continuation.resume(returning: false) }
-            }) as? VentusXPCProtocol else {
-                if once.tryFire() { continuation.resume(returning: false) }
-                return
-            }
-            invoke(proxy) { resultData in
-                guard once.tryFire() else { return }
-                let success = (try? JSONDecoder().decode(XPCResult.self, from: resultData))?
-                    .success ?? false
-                continuation.resume(returning: success)
-            }
-        }
-    }
-
-    func setProfile(_ profileName: String) async -> Bool {
-        await controlCall { proxy, reply in proxy.setProfile(profileName, reply: reply) }
+    func activateProfile(_ name: String) async -> Bool {
+        await control { $0.activateProfile(name, reply: $1) }
     }
 
     func setAutoProfile() async -> Bool {
-        await controlCall { proxy, reply in proxy.setAutoProfile(reply: reply) }
+        await control { $0.setAutoProfile(reply: $1) }
     }
 
-    func setSessionContext(_ context: SessionContext) async -> Bool {
-        guard let data = try? JSONEncoder().encode(context) else { return false }
-        return await controlCall { proxy, reply in proxy.setSessionContext(data, reply: reply) }
+    func disarm() async -> Bool {
+        await control { $0.disarm(reply: $1) }
+    }
+
+    func setAppleAuto() async -> Bool {
+        await control { $0.setAppleAuto(reply: $1) }
+    }
+
+    func setConfig(_ config: Config) async -> Bool {
+        guard let data = try? JSONEncoder().encode(config) else { return false }
+        return await control { $0.setConfig(data, reply: $1) }
+    }
+
+    func setCurves(_ changes: [CurveChange]) async -> Bool {
+        guard let data = try? JSONEncoder().encode(changes) else { return false }
+        return await control { $0.setCurves(data, reply: $1) }
     }
 
     func setRules(_ rules: RulesConfig) async -> Bool {
         guard let data = try? JSONEncoder().encode(rules) else { return false }
-        return await controlCall { proxy, reply in proxy.setRules(data, reply: reply) }
+        return await control { $0.setRules(data, reply: $1) }
     }
 
-    func arm() async -> Bool {
-        await controlCall { proxy, reply in proxy.arm(reply: reply) }
-    }
-
-    func disarm() async -> Bool {
-        await controlCall { proxy, reply in proxy.disarm(reply: reply) }
-    }
-
-    func setAppleAuto() async -> Bool {
-        guard let proxy = connection?.remoteObjectProxyWithErrorHandler({ _ in })
-            as? VentusXPCProtocol
-        else {
-            return false
-        }
-
-        return await withCheckedContinuation { continuation in
-            proxy.setAppleAuto { resultData in
-                do {
-                    let result = try JSONDecoder().decode(XPCResult.self, from: resultData)
-                    continuation.resume(returning: result.success)
-                } catch {
-                    continuation.resume(returning: false)
-                }
-            }
-        }
-    }
-
-    private var pollTask: Task<Void, Never>?
-
-    func startPolling() {
-        // An async sleep loop, NOT Timer.scheduledTimer: this actor's executor has
-        // no run loop, so scheduled timers would never fire (the poll was dead —
-        // the UI froze on the first snapshot and never saw arm/disarm take effect).
-        pollTask?.cancel()
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                // A nil poll with a live connection object means the proxy
-                // failed without the invalidation handler firing (daemon gone).
-                // Kick a reconnect so the app recovers even then.
-                if await self?.getStatus() == nil, await self?.hasConnection == true {
-                    await self?.handleDisconnection()
-                }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
-    }
-
-    var hasConnection: Bool { connection != nil }
-
-}
-
-// MARK: - Telemetry Serialization
-
-struct TelemetrySnapshot: Codable, Sendable {
-    struct FanInfo: Codable, Sendable {
-        let fanIndex: Int
-        let actualRPM: Double
-        let targetRPM: Double
-    }
-
-    struct SensorInfo: Codable, Sendable {
-        let groupName: String
-        let maxTemp: Double
-        let meanTemp: Double
-        let count: Int
-    }
-
-    struct Explanation: Codable, Sendable {
-        let fan: Int
-        let targetRPM: Double
-        let winner: String
-    }
-
-    let mode: String
-    let activeProfile: String
-    let activeRule: String?
-    let timestamp: Date
-    let uptime: TimeInterval
-    let sensors: [SensorInfo]
-    let fans: [FanInfo]
-    let packageWatts: Double?
-    let explanations: [Explanation]
-    let version: String
-    let fanControlAvailable: Bool?
-    /// Individual sensor readings (per-tile die heat map). Optional: older
-    /// daemons don't send it.
-    var sensorTemps: [SensorTemp]? = nil
-
-    struct SensorTemp: Codable, Sendable {
-        let group: String
-        let celsius: Double
-    }
-
-    var isFanControlAvailable: Bool {
-        fanControlAvailable ?? true
+    func setSessionContext(_ context: SessionContext) async -> Bool {
+        guard let data = try? JSONEncoder().encode(context) else { return false }
+        let result = await request(XPCResult.self) { $0.setSessionContext(data, reply: $1) }
+        return result?.success == true
     }
 }
 
 extension TelemetrySnapshot {
+    var efficiencyGroup: String {
+        temperature(for: "cpu_eff") == nil ? "cpu_perf" : "cpu_eff"
+    }
+
+    var controlDescription: String {
+        switch mode {
+        case "recovery": return "Verifying return to Apple control"
+        case "suspended": return "Control paused"
+        case "monitor": return "Monitoring only"
+        case "observe": return "Apple auto. Pick a profile to take control."
+        case "armed":
+            if fault != nil { return "Check fan status" }
+            if fans.contains(where: { $0.effectiveRPM != nil }) { return "Ventus is driving your fans" }
+            return activeProfile == "auto-apple" ? "Apple manages fan speed" : "Waiting for the next reading"
+        default: return "Fan control unverified"
+        }
+    }
+
     /// Headline temperature for a group: the GROUP MEAN, because that is the
     /// value the daemon's curve engine actually blends to drive the fans
     /// (CurveEngine.updateEMA uses GroupReading.mean). Showing the group max
@@ -521,5 +374,15 @@ extension TelemetrySnapshot {
     /// predates per-sensor telemetry).
     func temps(for groupName: String) -> [Double] {
         sensorTemps?.filter { $0.group == groupName }.map(\.celsius) ?? []
+    }
+}
+
+struct MenuTemperatures: Equatable {
+    let cpu: Double?
+    let gpu: Double?
+
+    init(_ snapshot: TelemetrySnapshot?) {
+        cpu = snapshot?.temperature(for: "cpu_perf")?.rounded(.toNearestOrEven)
+        gpu = snapshot?.temperature(for: "gpu")?.rounded(.toNearestOrEven)
     }
 }

@@ -16,12 +16,7 @@ struct TipJarView: View {
     /// The slider moves between the four tiers rather than over a continuous
     /// range, because Ko-fi can only be handed a fixed price — see `KofiLinks`.
     /// A continuous slider would show a number the checkout could not honour.
-    private var tierIndex: Int {
-        let nearest = KofiLinks.tiers.enumerated().min {
-            abs(Double($0.element) - amount) < abs(Double($1.element) - amount)
-        }
-        return nearest?.offset ?? 1
-    }
+    private var tierIndex: Int { KofiLinks.nearestTierIndex(to: amount) }
 
     private var tierBinding: Binding<Double> {
         Binding(

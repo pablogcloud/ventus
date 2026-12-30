@@ -160,11 +160,11 @@ public final class SMCClient: @unchecked Sendable {
         }
     }
 
-    /// Single audited write choke point. On `queue`. Never bypass.
-    /// Clamps value into the allowed range (or skips write if range unavailable).
-    /// Returns true only if the kernel write succeeded — callers gate on this.
+    /// Only called on the SMC queue. Target RPM is already bounded by
+    /// writeTargetLocked. Mode changes supply their range here.
+    /// Return exactly what was encoded. Firmware applies the write asynchronously.
     @discardableResult
-    private func checkedWrite(_ key: String, value: Double, allowedRange: ClosedRange<Double>?) -> Bool {
+    private func checkedWrite(_ key: String, value: Double, allowedRange: ClosedRange<Double>?) -> Double? {
         let clampedValue: Double
         if let range = allowedRange {
             clampedValue = max(range.lowerBound, min(range.upperBound, value))
@@ -176,9 +176,10 @@ public final class SMCClient: @unchecked Sendable {
         }
 
         guard let keyCode = Self.fourCC(key), let info = keyInfo(keyCode),
-              let bytes = encode(clampedValue, as: info) else {
+              let bytes = encode(clampedValue, as: info),
+              let encoded = decode(info, bytes), encoded.isFinite else {
             logger("[SMCClient] write \(key): no key info / unsupported type")
-            return false
+            return nil
         }
         var input = VentusSMCKeyData()
         input.key = keyCode
@@ -187,19 +188,20 @@ public final class SMCClient: @unchecked Sendable {
         withUnsafeMutableBytes(of: &input.bytes) { raw in
             for (i, b) in bytes.enumerated() where i < 32 { raw[i] = b }
         }
-        guard call(&input) != nil else { return false }
-        logger("[SMCClient] wrote \(key)=\(clampedValue)")
-        return true
+        guard call(&input) != nil else { return nil }
+        return encoded
     }
 
     // MARK: - Public API
 
     /// Number of fans (FNum), 0 if unavailable.
-    public func listFanCount() -> Int {
+    public func listFanCount() -> Int { readableFanCount() ?? 0 }
+
+    public func readableFanCount() -> Int? {
         queue.sync {
             guard let (info, bytes) = readBytes("FNum"),
-                  let v = decode(info, bytes) else { return 0 }
-            return Int(v)
+                  let v = decode(info, bytes), (0...10).contains(v) else { return nil }
+            return Int(exactly: v)
         }
     }
 
@@ -207,7 +209,7 @@ public final class SMCClient: @unchecked Sendable {
         guard fan >= 0 && fan < 16 else { return nil }
         return queue.sync {
             guard let (info, bytes) = readBytes("F\(fan)\(suffix)"),
-                  let v = decode(info, bytes) else { return nil }
+                  let v = decode(info, bytes), v.isFinite, v >= 0 else { return nil }
             return Float(v)
         }
     }
@@ -261,7 +263,7 @@ public final class SMCClient: @unchecked Sendable {
         return queue.sync {
             guard let (info, bytes) = readBytes("F\(fan)Md"),
                   let v = decode(info, bytes) else { return nil }
-            return UInt8(v)
+            return UInt8(exactly: v)
         }
     }
 
@@ -271,7 +273,7 @@ public final class SMCClient: @unchecked Sendable {
     public func setFanMode(_ fan: Int, mode: UInt8) -> Bool {
         guard fan >= 0 && fan < 16, mode <= 1 else { return false }
         return queue.sync {
-            checkedWrite("F\(fan)Md", value: Double(mode), allowedRange: 0 ... 1)
+            checkedWrite("F\(fan)Md", value: Double(mode), allowedRange: 0 ... 1) != nil
         }
     }
 
@@ -281,37 +283,35 @@ public final class SMCClient: @unchecked Sendable {
     @discardableResult
     public func setFanTarget(_ fan: Int, rpm: Float) -> Bool {
         guard fan >= 0 && fan < 16 else { return false }
-        return queue.sync { writeTargetLocked(fan, rpm: rpm) }
+        return queue.sync { writeTargetLocked(fan, rpm: rpm) != nil }
     }
 
     /// Caller must hold `queue`. Writes target only.
-    private func writeTargetLocked(_ fan: Int, rpm: Float) -> Bool {
-        guard let minB = readBytes("F\(fan)Mn"), let minV = decode(minB.info, minB.bytes),
+    private func writeTargetLocked(_ fan: Int, rpm: Float) -> Double? {
+        guard rpm.isFinite,
+              let minB = readBytes("F\(fan)Mn"), let minV = decode(minB.info, minB.bytes),
               let maxB = readBytes("F\(fan)Mx"), let maxV = decode(maxB.info, maxB.bytes),
-              minV < maxV else {
-            logger("[SMCClient] REFUSED F\(fan)Tg: cannot read min/max envelope")
-            return false
+              minV.isFinite, maxV.isFinite, minV >= 0, minV < maxV else {
+            logger("[SMCClient] REFUSED F\(fan)Tg: invalid target or envelope")
+            return nil
         }
-        let clampedRPM = max(minV, min(maxV, Double(rpm)))
-        if clampedRPM != Double(rpm) {
-            logger("[SMCClient] F\(fan)Tg clamped: \(rpm) → \(clampedRPM)")
-        }
-        return checkedWrite("F\(fan)Tg", value: clampedRPM, allowedRange: nil)
+        let target = max(minV, min(maxV, Double(rpm)))
+        return checkedWrite("F\(fan)Tg", value: target, allowedRange: nil)
     }
 
-    /// Atomically (under the SMC queue) sets a fan's target then forces it —
-    /// mode is switched to forced ONLY if the target write succeeded, so a fan
-    /// is never left forced at a stale/undefined target. Returns overall success.
+    /// Preload before forcing mode. HardwareOwner must confirm both registers.
+    public func forceReporting(_ fan: Int, rpm: Double) -> Double? {
+        guard (0..<10).contains(fan) else { return nil }
+        return queue.sync {
+            guard let target = writeTargetLocked(fan, rpm: Float(rpm)),
+                  checkedWrite("F\(fan)Md", value: 1, allowedRange: 0 ... 1) != nil else { return nil }
+            return target
+        }
+    }
+
     @discardableResult
     public func forceFan(_ fan: Int, rpm: Float) -> Bool {
-        guard fan >= 0 && fan < 16 else { return false }
-        return queue.sync {
-            guard writeTargetLocked(fan, rpm: rpm) else {
-                logger("[SMCClient] forceFan F\(fan): target write failed, NOT forcing mode")
-                return false
-            }
-            return checkedWrite("F\(fan)Md", value: 1, allowedRange: 0 ... 1)
-        }
+        forceReporting(fan, rpm: Double(rpm)) != nil
     }
 
     /// Returns fan mode to auto. Returns true if the write succeeded.
@@ -323,7 +323,7 @@ public final class SMCClient: @unchecked Sendable {
 
 // MARK: - FanHardware conformance
 
-extension SMCClient: FanHardware {
+extension SMCClient: FanTargetFeedback {
     public func fanCount() -> Int { listFanCount() }
     public func fanMax(_ fan: Int) -> Double? { readFanMax(fan).map(Double.init) }
     public func readMode(_ fan: Int) -> UInt8? { readFanMode(fan) }

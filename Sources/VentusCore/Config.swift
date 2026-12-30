@@ -3,7 +3,7 @@ import Foundation
 /// Complete Ventus configuration schema, versioned and Codable.
 public struct Config: Codable, Equatable {
     /// Schema version for forward compatibility.
-    public let schemaVersion: Int = 1
+    public private(set) var schemaVersion: Int = 1
 
     /// True if daemon should write to hardware; false = observe mode only.
     public var armed: Bool = false
@@ -21,7 +21,8 @@ public struct Config: Codable, Equatable {
     public var pinnedProfile: String?
 
     /// Validates the entire config. Throws on error.
-    public func validate() throws {
+    public func validate(fanCount: Int? = nil) throws {
+        guard schemaVersion == 1 else { throw ConfigError.unsupportedSchema(schemaVersion) }
         // At least one profile
         guard !profiles.isEmpty else {
             throw ConfigError.noProfiles
@@ -31,6 +32,10 @@ public struct Config: Codable, Equatable {
         for (name, profile) in profiles {
             do {
                 try profile.validate()
+                if let fanCount, fanCount > 0, !profile.curves.isEmpty,
+                   Set(profile.curves.keys) != Set(0..<fanCount) {
+                    throw ConfigError.invalidProfile(name: name, reason: "Provide one curve per physical fan")
+                }
             } catch {
                 throw ConfigError.invalidProfile(name: name, reason: "\(error)")
             }
@@ -52,8 +57,19 @@ public struct Config: Codable, Equatable {
         try engine.validate()
     }
 
-    /// Returns a sensible default configuration for M2 Max MacBook Pro.
-    public static func defaultConfig() -> Config {
+    /// Shipped profiles historically contained both MacBook Pro fan slots,
+    /// even on single-fan models. Migrate those profiles on load only.
+    public mutating func adaptStockProfiles(to fanCount: Int) {
+        guard fanCount > 0 else { return }
+        for key in ["quiet", "balanced", "performance"] {
+            guard var profile = profiles[key], let first = profile.curves[0],
+                  Set(profile.curves.keys) == [0, 1], fanCount != 2 else { continue }
+            profile.curves = Dictionary(uniqueKeysWithValues: (0..<fanCount).map { ($0, profile.curves[$0] ?? first) })
+            profiles[key] = profile
+        }
+    }
+
+    public static func defaultConfig(fanCount: Int = 2) -> Config {
         var config = Config()
 
         // Quiet profile: lower fan speeds for silent operation
@@ -169,12 +185,14 @@ public struct Config: Codable, Equatable {
         ]
 
         config.armed = false
+        config.adaptStockProfiles(to: fanCount)
         return config
     }
 }
 
 /// Error type for config validation.
 public enum ConfigError: Error, Equatable {
+    case unsupportedSchema(Int)
     case noProfiles
     case invalidProfile(name: String, reason: String)
     case pinnedProfileNotFound(name: String)
@@ -194,7 +212,7 @@ public struct Profile: Codable, Equatable {
     public let name: String
 
     /// Per-fan curves: fan index -> curve
-    public let curves: [Int: FanCurve]
+    public var curves: [Int: FanCurve]
 
     /// Optional watts-based curve (limits max RPM based on package power).
     public let powerCurve: PowerCurve?
@@ -218,17 +236,20 @@ public struct Profile: Codable, Equatable {
     /// Validates this profile.
     public func validate() throws {
         // Validate profile's own EMA and hysteresis parameters
-        guard emaTimeConstantS > 0 else {
+        guard emaTimeConstantS.isFinite, emaTimeConstantS > 0 else {
             throw ConfigError.invalidProfile(name: name, reason: "EMA tau must be > 0")
         }
-        guard hysteresisGapC >= 0 else {
+        guard hysteresisGapC.isFinite, hysteresisGapC >= 0 else {
             throw ConfigError.invalidProfile(name: name, reason: "Hysteresis gap must be ≥ 0")
         }
-        guard hysteresisDwellS >= 0 else {
+        guard hysteresisDwellS.isFinite, hysteresisDwellS >= 0 else {
             throw ConfigError.invalidProfile(name: name, reason: "Hysteresis dwell must be ≥ 0")
         }
 
         // Curves must have monotonically increasing temps
+        guard Set(curves.keys) == Set(0..<curves.count) else {
+            throw ConfigError.invalidProfile(name: name, reason: "Fan indices must be contiguous from zero")
+        }
         for (_, curve) in curves {
             try curve.validate()
         }
@@ -240,7 +261,7 @@ public struct Profile: Codable, Equatable {
 
 /// A single piecewise-linear temperature → RPM curve for one fan.
 public struct FanCurve: Codable, Equatable {
-    /// Weighted input mix over sensor groups (must sum to ~1.0).
+    /// The engine normalizes positive weights across the available groups.
     public let inputMix: [SensorGroup: Double]
 
     /// Piecewise linear points: (temperature in °C, target RPM).
@@ -273,7 +294,7 @@ public struct FanCurve: Codable, Equatable {
         var lastTemp = -Double.infinity
         var lastRPM = -Double.infinity
         for point in points {
-            guard point.temp > lastTemp else {
+            guard point.temp.isFinite, point.temp > lastTemp else {
                 throw ConfigError.invalidTempCurve(reason: "Temps must be strictly increasing")
             }
             guard point.rpm >= lastRPM else {
@@ -287,10 +308,9 @@ public struct FanCurve: Codable, Equatable {
             lastRPM = point.rpm
         }
 
-        // Input mix should sum to ~1.0 (allow ±10% tolerance)
-        let sum = inputMix.values.reduce(0, +)
-        if sum <= 0.9 || sum >= 1.1 {
-            // Warn but don't fail; single group is ok
+        let total = inputMix.values.reduce(0, +)
+        guard inputMix.values.allSatisfy({ $0.isFinite && $0 >= 0 }), total.isFinite, total > 0 else {
+            throw ConfigError.invalidTempCurve(reason: "Sensor weights must be nonnegative with a positive total")
         }
     }
 }
@@ -308,7 +328,7 @@ public struct PowerCurve: Codable, Equatable {
         var lastW = -Double.infinity
         var lastRPM = -Double.infinity
         for point in points {
-            guard point.watts >= lastW else {
+            guard point.watts.isFinite, point.watts >= 0, point.watts > lastW else {
                 throw ConfigError.invalidTempCurve(reason: "Power curve watts must be increasing")
             }
             guard point.rpm >= lastRPM else {
@@ -342,6 +362,9 @@ public struct RulesConfig: Codable, Equatable {
 
     /// Validates all rules.
     public func validate(knownProfiles: Set<String>) throws {
+        if let value = gameGPUWattsThreshold, !value.isFinite || value < 0 {
+            throw ConfigError.invalidProfile(name: "", reason: "Invalid GPU threshold")
+        }
         for rule in rules {
             try rule.validate(knownProfiles: knownProfiles)
         }
@@ -370,6 +393,13 @@ public struct Rule: Codable, Equatable {
         guard knownProfiles.contains(profileName) else {
             throw ConfigError.invalidProfile(name: profileName, reason: "Profile not found")
         }
+        if case .timeWindow(let start, let end) = trigger {
+            // Preserve the existing 00:00 to 24:00 all-day rule. An hour of
+            // 24 is meaningful only as the exclusive end of the day.
+            guard (0...23).contains(start), (0...24).contains(end) else {
+                throw ConfigError.invalidProfile(name: profileName, reason: "Invalid rule hours")
+            }
+        }
     }
 }
 
@@ -381,7 +411,7 @@ public enum RuleTrigger: Codable, Equatable {
     case externalDisplayConnected
     case appRunning(bundleId: String)
     case gameDetected
-    case timeWindow(startHour: Int, endHour: Int) // 0-23
+    case timeWindow(startHour: Int, endHour: Int) // Start 0-23, exclusive end 0-24
 
     /// True when this trigger depends on facts only the GUI session can supply.
     /// The daemon declines to match these when the pushed session context is
@@ -436,10 +466,18 @@ public struct EngineParams: Codable, Equatable {
 
     /// Validates these parameters.
     public func validate() throws {
-        guard defaultEMATimeConstantS > 0 else {
+        guard defaultHysteresisGapC.isFinite, defaultHysteresisGapC >= 0,
+              defaultHysteresisDwellS.isFinite, defaultHysteresisDwellS >= 0 else {
+            throw ConfigError.invalidProfile(name: "", reason: "Invalid hysteresis defaults")
+        }
+        // Leave headroom before the eight-second early watchdog handoff.
+        guard (0.25...5).contains(hotLoadedTickS), (hotLoadedTickS...5).contains(coolIdleTickS) else {
+            throw ConfigError.invalidProfile(name: "", reason: "Tick intervals must be 0.25 to 5 seconds, hot no slower than idle")
+        }
+        guard defaultEMATimeConstantS.isFinite, defaultEMATimeConstantS > 0 else {
             throw ConfigError.invalidProfile(name: "", reason: "EMA tau must be > 0")
         }
-        guard maxSlewRateRPMPerS > 0 else {
+        guard maxSlewRateRPMPerS.isFinite, maxSlewRateRPMPerS > 0 else {
             throw ConfigError.invalidProfile(name: "", reason: "Slew rate must be > 0")
         }
     }

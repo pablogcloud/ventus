@@ -14,6 +14,12 @@ import Foundation
     /// reply: (Data) -> Void receives validation result (error message or empty if ok)
     func setConfig(_ configData: Data, reply: @escaping (Data) -> Void)
 
+    /// Commit only the edited curves after checking their old values.
+    func setCurves(_ changes: Data, reply: @escaping (Data) -> Void)
+
+    /// One user-authorized action. Pin the requested control profile and arm.
+    func activateProfile(_ profileName: String, reply: @escaping (Data) -> Void)
+
     /// Sets the active profile by name. This is a MANUAL pin: it suspends rule
     /// evaluation until `setAutoProfile` releases it.
     func setProfile(_ profileName: String, reply: @escaping (Data) -> Void)
@@ -21,8 +27,7 @@ import Foundation
     /// Clears the manual pin, handing profile selection back to the rules.
     ///
     /// A dedicated method rather than a whole-config write: `setConfig` is
-    /// read-modify-write with no revision token, and clients never re-fetch
-    /// config after connecting, so using it here would risk clobbering
+    /// read-modify-write with no revision token, so it would risk clobbering
     /// concurrent changes with a stale copy.
     func setAutoProfile(reply: @escaping (Data) -> Void)
 
@@ -34,10 +39,6 @@ import Foundation
 
     /// Replaces ONLY the rules block. JSON-encoded `RulesConfig`.
     ///
-    /// Deliberately not `setConfig`: clients hold a config snapshot fetched at
-    /// connect and never refreshed, so a whole-config write silently reverts
-    /// anything changed on the daemon since — most visibly the manual pin, which
-    /// `setProfile` and `setAutoProfile` change without the client ever seeing.
     func setRules(_ rulesData: Data, reply: @escaping (Data) -> Void)
 
     /// Enables armed mode (hardware writes allowed).

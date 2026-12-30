@@ -1,5 +1,6 @@
 import Foundation
 import VentusCore
+import VentusIPC
 
 // MARK: - Exit Codes
 
@@ -7,66 +8,6 @@ let EXIT_SUCCESS = 0
 let EXIT_USAGE_ERROR = 2
 let EXIT_DAEMON_UNREACHABLE = 3
 let EXIT_DAEMON_ERROR = 4
-
-// MARK: - XPC Proxy Protocol
-
-@objc protocol VentusXPCProtocol {
-    func getStatus(reply: @escaping (Data) -> Void)
-    func getConfig(reply: @escaping (Data) -> Void)
-    func setConfig(_ configData: Data, reply: @escaping (Data) -> Void)
-    func setProfile(_ profileName: String, reply: @escaping (Data) -> Void)
-    func setAutoProfile(reply: @escaping (Data) -> Void)
-    func setSessionContext(_ contextData: Data, reply: @escaping (Data) -> Void)
-    func setRules(_ rulesData: Data, reply: @escaping (Data) -> Void)
-    func arm(reply: @escaping (Data) -> Void)
-    func disarm(reply: @escaping (Data) -> Void)
-    func setAppleAuto(reply: @escaping (Data) -> Void)
-}
-
-// MARK: - Data Structures
-
-struct XPCResult: Codable {
-    let success: Bool
-    let error: String?
-    let data: String?
-}
-
-struct TelemetrySnapshot: Codable {
-    struct FanInfo: Codable {
-        let fanIndex: Int
-        let actualRPM: Double
-        let targetRPM: Double
-    }
-
-    struct SensorInfo: Codable {
-        let groupName: String
-        let maxTemp: Double
-        let meanTemp: Double
-        let count: Int
-    }
-
-    struct Explanation: Codable {
-        let fan: Int
-        let targetRPM: Double
-        let winner: String
-    }
-
-    let mode: String
-    let activeProfile: String
-    let activeRule: String?
-    let timestamp: Date
-    let uptime: TimeInterval
-    let sensors: [SensorInfo]
-    let fans: [FanInfo]
-    let packageWatts: Double?
-    let explanations: [Explanation]
-    let version: String
-    let fanControlAvailable: Bool?
-
-    var hasFanControl: Bool {
-        fanControlAvailable ?? true
-    }
-}
 
 // MARK: - XPC Client
 
@@ -300,11 +241,12 @@ func commandStatus(args: [String]) -> Int32 {
         } else {
             // Human-readable format
             print("Ventus Status (v\(snapshot.version))")
-            print("Mode: \(snapshot.hasFanControl ? snapshot.mode : "Monitor")")
-            if !snapshot.hasFanControl {
+            print("Mode: \(snapshot.mode)")
+            if !snapshot.isFanControlAvailable {
                 print("Fan control: unavailable (monitor-only Mac)")
             }
             print("Active profile: \(snapshot.activeProfile)\(snapshot.activeRule.map { " (rule: \($0))" } ?? "")")
+            if let fault = snapshot.fault { print("Warning: \(fault)") }
             print("Uptime: \(formatUptime(snapshot.uptime))")
             print("")
 
@@ -321,7 +263,9 @@ func commandStatus(args: [String]) -> Int32 {
             if !snapshot.fans.isEmpty {
                 print("Fan status:")
                 for fan in snapshot.fans.sorted(by: { $0.fanIndex < $1.fanIndex }) {
-                    print("  Fan \(fan.fanIndex): \(Int(fan.actualRPM)) RPM (target: \(Int(fan.targetRPM)) RPM)")
+                    let actual = fan.measuredRPM.map { "\(Int($0)) RPM" } ?? "unavailable"
+                    let target = fan.effectiveRPM.map { "\(Int($0)) RPM" } ?? "none"
+                    print("  Fan \(fan.fanIndex): \(actual) (command: \(target))")
                 }
             } else {
                 print("Fan status: (none)")
@@ -379,7 +323,11 @@ func commandWatch(args: [String]) -> Int32 {
             let elapsed = Date().timeIntervalSince(startTime)
             let fanLine = snapshot.fans.isEmpty
                 ? "(no fans)"
-                : snapshot.fans.map { "F\($0.fanIndex):\(Int($0.actualRPM))/\(Int($0.targetRPM))" }.joined(separator: " ")
+                : snapshot.fans.map { fan in
+                    let actual = fan.measuredRPM.map { String(Int($0)) } ?? "--"
+                    let target = fan.effectiveRPM.map { String(Int($0)) } ?? "--"
+                    return "F\(fan.fanIndex):\(actual)/\(target)"
+                }.joined(separator: " ")
             let tempLine = snapshot.sensors.isEmpty
                 ? "(no sensors)"
                 : snapshot.sensors.map { "\($0.groupName):\(String(format: "%.0f", $0.maxTemp))°" }.joined(separator: " ")

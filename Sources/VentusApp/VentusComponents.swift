@@ -240,14 +240,8 @@ func ventusProfileTitle(_ profile: String) -> String {
 }
 
 func ventusFanLabel(index: Int) -> String {
-    switch index {
-    case 0:
-        return "LEFT · GPU-weighted"
-    case 1:
-        return "RIGHT · P-core"
-    default:
-        return "FAN \(index + 1)"
-    }
+    // A sensor mix is editable. A slot number does not identify its workload.
+    "Fan \(index + 1)"
 }
 
 func ventusSensorLabel(_ group: String) -> String {

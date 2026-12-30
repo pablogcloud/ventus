@@ -1,0 +1,13 @@
+# Installer packages must download, not render. The default text/plain makes
+# some browsers try to display the binary instead of saving it.
+AddType application/octet-stream .pkg
+<FilesMatch "\.pkg$">
+    Header set Content-Disposition "attachment"
+    # The download page is noindex, but the package URL can still reach a
+    # crawler through an external link or someone pasting it. Keep the binary
+    # itself out of the index too.
+    Header set X-Robots-Tag "noindex, nofollow"
+</FilesMatch>
+
+# Keep directory listings off even if the host changes its defaults.
+Options -Indexes

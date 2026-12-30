@@ -31,10 +31,10 @@ Include:
 - Your Mac model and chip, and your macOS version.
 - What Ventus showed versus what you expected.
 - Whether the daemon was armed or in observe mode.
-- Relevant lines from `/Library/Logs/Ventus/ventusd.log`.
+- Relevant service events from Console. Filter by subsystem `com.formm.ventus`.
 
-For anything involving fan behaviour, the daemon log is essential — it records
-every SMC write, every mode change, and every safety action.
+The daemon uses the macOS unified log for faults and control transitions.
+Include the mode and timestamp from `ventusctl status --json` with a fan report.
 
 ## Code contributions
 
@@ -50,8 +50,8 @@ adding options, so it is worth agreeing on the approach first.
   argument for why it cannot leave fans in an unsafe state, plus a test where a
   test is possible. Changes there get extra scrutiny; that is not distrust, it
   is the cost of writing to someone else's cooling hardware.
-- **No network code.** Ventus does not talk to the internet, and that is a
-  feature. Anything that phones home will be declined.
+- **Keep readings local.** The menu-bar app has one optional update check.
+  Keep fan control and monitoring independent of the network.
 - **Match the surrounding style.** Comments explain *why*, not *what*.
 
 ### Sign-off (DCO)
@@ -83,6 +83,10 @@ permission first.
 
 ## Building and running
 
+Run `bash scripts/verify.sh` on macOS to check the Swift builds, tests, site,
+installer logic and ad-hoc app bundle. This requires Xcode, Node and ShellCheck.
+It does not install a service or issue hardware commands.
+
 ```bash
 swift build -c release
 bash scripts/make-app.sh          # → build/Ventus.app
@@ -90,7 +94,7 @@ sudo bash scripts/install.sh      # install/refresh the root daemon
 swift test                        # unit tests
 ```
 
-The daemon logs to `/Library/Logs/Ventus/ventusd.log`. `ventusctl status` is
+The daemon logs to the macOS unified log. `ventusctl status` is
 the fastest way to see what the daemon actually thinks is happening.
 
 Debug builds include a local automation hook used for UI testing; it is

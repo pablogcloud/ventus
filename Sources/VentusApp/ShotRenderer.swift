@@ -41,7 +41,7 @@ enum ShotRenderer {
                 .init(fan: 0, targetRPM: 2510, winner: "gpu-weighted"),
                 .init(fan: 1, targetRPM: 2320, winner: "p-core"),
             ],
-            version: "1.1.2",
+            version: VentusVersion.current,
             fanControlAvailable: true,
             sensorTemps: [
                 .init(group: "cpu_perf", celsius: 61.4), .init(group: "cpu_perf", celsius: 59.8),

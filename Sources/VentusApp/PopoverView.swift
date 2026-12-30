@@ -13,6 +13,8 @@ struct PopoverView: View {
     @State private var actionGeneration = 0
     @State private var actionError: String?
     @State private var optimisticSelection: String?
+    @AppStorage(UpdateChecker.defaultsKey) private var checksForUpdates = true
+    @ObservedObject var updates: PanelUpdates = PanelUpdates()
     @Environment(\.openWindow) private var openWindow
 
     #if DEBUG
@@ -33,7 +35,10 @@ struct PopoverView: View {
             if let status = observer.status {
                 connectedContent(status)
             } else {
-                unreachableContent
+                VStack(spacing: 12) {
+                    unreachableContent
+                    preferenceRows
+                }
             }
         }
         .padding(15)
@@ -51,6 +56,9 @@ struct PopoverView: View {
             }
         }
         .background(debugOpenMainListener)
+        .onChange(of: checksForUpdates) { _, enabled in
+            updates.refresh(enabled: enabled, offline: observer.offline)
+        }
     }
 
     /// DEBUG-only listener for the tooling openMain command; empty in release.
@@ -97,13 +105,14 @@ struct PopoverView: View {
             if status.isFanControlAvailable {
                 armControls(status)
             } else {
-                Text("Monitor-only · no fans on this Mac")
+                Text(status.mode == "recovery" || status.fault != nil ? "Fan control unavailable" : "Monitor-only · no fans on this Mac")
                     .font(VentusFont.body(11, weight: .medium))
                     .foregroundStyle(VentusPalette.ink3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            loginItemRow
+            preferenceRows
+            if checksForUpdates { updateRow }
 
             Button {
                 openMainWindow()
@@ -120,22 +129,66 @@ struct PopoverView: View {
         }
     }
 
-    private var loginItemRow: some View {
-        Toggle(isOn: Binding(
-            get: { loginItem.isEnabled },
-            set: { loginItem.setEnabled($0) }
-        )) {
-            Text("Launch Ventus at login")
-                .font(VentusFont.body(12, weight: .medium))
-                .foregroundStyle(VentusPalette.ink)
+    /// Appears only when a newer build exists, and takes zero space otherwise.
+    /// Deliberately quiet: whether your Mac is throttling matters more than a
+    /// point release, so this sits below the controls, reuses the same well
+    /// surface as the login row, and spends the accent only on the action. No
+    /// menu-bar badge, no modal, no red — nothing about a $4.99 fan utility
+    /// update earns an interruption.
+    @ViewBuilder
+    private var updateRow: some View {
+        if case let .updateAvailable(version, url, _) = updates.outcome {
+            HStack(spacing: 8) {
+                Text("Version \(version) is available")
+                    .font(VentusFont.body(12, weight: .medium))
+                    .foregroundStyle(VentusPalette.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Text("How to update")
+                        .font(VentusFont.body(11, weight: .semibold))
+                        .foregroundStyle(VentusPalette.accentDeep)
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                        .background { Capsule().fill(VentusPalette.accentTint) }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Open update instructions for Ventus \(version)")
+                .accessibilityLabel("How to update to Ventus version \(version)")
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(VentusPalette.well)
+            }
+        }
+    }
+
+    private var preferenceRows: some View {
+        VStack(spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { loginItem.isEnabled },
+                set: { loginItem.setEnabled($0) }
+            )) {
+                Text("Launch Ventus at login").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Toggle(isOn: $checksForUpdates) {
+                Text("Check for updates").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .help("Check iventus.app for new versions up to once every six hours.")
         }
         .toggleStyle(.switch)
         .tint(VentusPalette.accent)
+        .font(VentusFont.body(12, weight: .medium))
+        .foregroundStyle(VentusPalette.ink)
         .padding(.horizontal, 11)
         .padding(.vertical, 8)
         .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(VentusPalette.well)
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(VentusPalette.well)
         }
         .onAppear { loginItem.refresh() }
     }
@@ -144,7 +197,7 @@ struct PopoverView: View {
         VentusUnavailableState(
             title: "Daemon Unreachable",
             message: observer.errorMessage
-                ?? "The Ventus daemon is not responding. Fans remain on Apple auto.",
+                ?? "The Ventus service is not responding. Fan state is unverified.",
             buttonTitle: "Open Ventus",
             action: openMainWindow
         )
@@ -170,7 +223,8 @@ struct PopoverView: View {
     /// otherwise makes a click feel ignored. Cleared when daemon truth
     /// confirms it, or on failure (reverting to truth).
     private func daemonSelection(_ status: TelemetrySnapshot) -> String {
-        status.mode == "armed" ? status.activeProfile : "auto-apple"
+        if status.mode == "armed" { return status.activeProfile }
+        return status.mode == "observe" ? "auto-apple" : ""
     }
 
     private func profileButton(
@@ -181,7 +235,7 @@ struct PopoverView: View {
         VentusSegmentButton(
             title: title,
             isSelected: (optimisticSelection ?? daemonSelection(status)) == key,
-            isEnabled: status.isFanControlAvailable,
+            isEnabled: status.isFanControlAvailable && (key == "auto-apple" || ["observe", "armed"].contains(status.mode)),
             action: { select(profile: key) }
         )
     }
@@ -193,7 +247,7 @@ struct PopoverView: View {
             enqueueAction { gen in
                 let ok = await observer.disarm()
                 guard gen == actionGeneration else { return }
-                actionError = ok ? nil : "Couldn't verify fans back to Apple auto — check the daemon log."
+                actionError = ok ? nil : (observer.errorMessage ?? "Could not confirm release. Check the service status.")
                 if !ok { optimisticSelection = nil }
             }
         } else if !controlAuthorized {
@@ -226,14 +280,7 @@ struct PopoverView: View {
             guard gen == actionGeneration else { return }
             await body(gen)
             guard gen == actionGeneration else { return }
-            // Hold the optimistic override until the daemon's PUBLISHED status
-            // actually reflects our change. The daemon republishes only on its
-            // ~1-2s control-loop tick, NOT on the mutation, so clearing the
-            // override the instant the transaction returns would flash the
-            // pre-tick profile for up to a tick. Wait for truth to catch up —
-            // with a bounded fallback so a rejected / superseded / externally
-            // changed selection is never masked indefinitely (the fallback,
-            // not equality, is what prevents the permanent-mask bug).
+            // Allow a concurrent poll to finish without masking external changes indefinitely.
             let deadline = Date().addingTimeInterval(3.5)
             while gen == actionGeneration,
                   let target = optimisticSelection,
@@ -246,25 +293,13 @@ struct PopoverView: View {
         }
     }
 
-    /// Switch to a control profile; arms afterwards if the daemon is observing.
-    /// Never arms when the profile switch itself was rejected.
+    /// The daemon commits the pin and authorized arm request together.
     private func activate(_ key: String, generation gen: Int) async {
         guard gen == actionGeneration else { return }
-        guard await observer.setProfile(key) else {
-            guard gen == actionGeneration else { return }
-            actionError = "The daemon rejected the \(ventusProfileTitle(key)) profile."
-            optimisticSelection = nil   // revert to daemon truth
-            return
-        }
+        let ok = await observer.activateProfile(key)
         guard gen == actionGeneration else { return }
-        if observer.status?.mode != "armed" {
-            let ok = await observer.arm()
-            guard gen == actionGeneration else { return }
-            actionError = ok ? nil : "Couldn't enable fan control — check the daemon log."
-            if !ok { optimisticSelection = nil }
-        } else {
-            actionError = nil
-        }
+        actionError = ok ? nil : "Could not activate this profile. Check service status."
+        if !ok { optimisticSelection = nil }
     }
 
     @ViewBuilder
@@ -288,7 +323,7 @@ struct PopoverView: View {
                             .foregroundStyle(VentusPalette.accentDeep)
                             .lineLimit(1)
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(String(format: "%.0f", fan.actualRPM))
+                            Text(fan.measuredRPM.map { String(format: "%.0f", $0) } ?? "--")
                                 .font(VentusFont.number(19, weight: .bold))
                                 .foregroundStyle(VentusPalette.ink)
                             Text("rpm")
@@ -332,16 +367,12 @@ struct PopoverView: View {
                         Text("Fan control")
                             .font(VentusFont.body(12, weight: .semibold))
                             .foregroundStyle(VentusPalette.ink)
-                        Text(
-                            status.mode == "armed"
-                                ? "Ventus is driving your fans"
-                                : "Apple auto — pick a profile to take control"
-                        )
+                        Text(status.controlDescription)
                         .font(VentusFont.body(10))
                         .foregroundStyle(status.mode == "armed" ? VentusPalette.accentDeep : VentusPalette.ink3)
                     }
                     Spacer()
-                    if status.mode == "armed" {
+                    if status.mode == "armed", status.fault == nil {
                         Circle()
                             .fill(VentusPalette.accent)
                             .frame(width: 8, height: 8)
@@ -357,7 +388,7 @@ struct PopoverView: View {
                 .font(VentusFont.body(12, weight: .semibold))
                 .foregroundStyle(VentusPalette.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text("Ventus will drive the fans with your curves. Any error, crash, or thermal limit instantly returns them to Apple auto. You won't be asked again.")
+            Text("Fan control stays on when you quit the app. At 95 °C or critical thermal pressure, Ventus requests maximum speed. Choose Auto to return control to macOS. Ventus retries if it cannot verify the handoff.")
                 .font(VentusFont.body(11))
                 .foregroundStyle(VentusPalette.ink2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -393,6 +424,14 @@ struct PopoverView: View {
     }
 
     private func reasonText(_ status: TelemetrySnapshot) -> String {
+        if status.explanations.contains(where: { $0.winner == "safety_override" }) {
+            return "Thermal override is requesting maximum speed"
+        }
+        if let fault = status.fault { return fault }
+        if status.mode == "suspended" { return "Control paused for sleep or wake" }
+        if status.mode == "monitor" { return "Monitoring only" }
+        if status.mode == "recovery" { return "Fan release unverified. Retrying." }
+        if status.mode == "error" { return "Fan state unavailable" }
         guard status.mode == "armed" else {
             // Don't claim Apple has the fans while the last transaction failed
             // (e.g. a disarm whose restore could not be verified).
@@ -402,6 +441,7 @@ struct PopoverView: View {
             return "Apple is managing the fans"
         }
         guard let explanation = status.explanations.first else {
+            if status.activeProfile == "auto-apple" { return "Apple is managing the fans" }
             if let rule = status.activeRule, !rule.isEmpty {
                 return rule
             }
@@ -409,8 +449,6 @@ struct PopoverView: View {
         }
 
         switch explanation.winner {
-        case "safety_override":
-            return "Thermal safety is setting the fan target"
         case "pressure_floor":
             return "System pressure is holding a safe fan floor"
         case "slew_limited":

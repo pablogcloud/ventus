@@ -13,12 +13,10 @@ struct RulesEditor: View {
 
     @State private var rows: [EditableRule] = []
     @State private var threshold: String = ""
-    @State private var loadedFrom: [Rule] = []
+    @State private var loadedFrom: RulesConfig?
     @State private var saveError: String?
-    /// Set while `load()` rewrites `rows`, so the resulting `onChange(of: rows)`
-    /// is not mistaken for a user edit. Without it every edit wrote twice:
-    /// load() rebuilds rows with fresh UUIDs, which reads as a change.
-    @State private var isLoading = false
+    @State private var loadedRows: [EditableRule]?
+    @StateObject private var writer = RuleSaveQueue()
 
     private var profileNames: [String] { config.profiles.keys.sorted() }
     private var chipDefault: Double { ChipInfo.current.defaultGameGPUWatts }
@@ -61,7 +59,6 @@ struct RulesEditor: View {
             HStack(spacing: 10) {
                 Button {
                     rows.append(EditableRule(profileName: defaultProfile))
-                    save()
                 } label: {
                     Label("Add rule", systemImage: "plus")
                 }
@@ -80,8 +77,11 @@ struct RulesEditor: View {
         // On the container, not inside the non-empty branch: attached there, the
         // modifier did not exist yet when the first rule was added, so the very
         // first rule was never persisted.
-        .onChange(of: rows) { _, _ in save() }
-        .onChange(of: config.rules.rules) { _, _ in load() }
+        .onChange(of: rows) { _, _ in
+            if loadedRows != rows { save() }
+            loadedRows = nil
+        }
+        .onChange(of: config.rules) { _, _ in load() }
     }
 
     private var gameThresholdField: some View {
@@ -117,13 +117,12 @@ struct RulesEditor: View {
 
     private func load() {
         let sorted = config.rules.rules.sorted { $0.priority > $1.priority }
-        guard sorted != loadedFrom else { return }
-        loadedFrom = sorted
-        isLoading = true
-        rows = sorted.map(EditableRule.init)
-        threshold = config.rules.gameGPUWattsThreshold.map { String(Int($0)) } ?? ""
-        // Clears after the rows change has propagated through onChange.
-        DispatchQueue.main.async { isLoading = false }
+        guard !writer.isBusy, config.rules != loadedFrom else { return }
+        loadedFrom = config.rules
+        let fresh = sorted.map(EditableRule.init)
+        loadedRows = fresh
+        rows = fresh
+        threshold = config.rules.gameGPUWattsThreshold.map { String($0) } ?? ""
     }
 
     private func move(_ id: UUID, by offset: Int) {
@@ -135,11 +134,9 @@ struct RulesEditor: View {
 
     private func delete(_ id: UUID) {
         rows.removeAll { $0.id == id }
-        save()
     }
 
     private func save() {
-        guard !isLoading else { return }
         var rules = config.rules
         // Descending, spaced, so list order alone determines who wins.
         rules.rules = rows.enumerated().map { index, row in
@@ -164,16 +161,37 @@ struct RulesEditor: View {
             return
         }
 
-        Task {
-            // Writes ONLY the rules. A whole-config write from here would push
-            // back this view's connect-time snapshot and silently revert the
-            // manual pin, which setProfile/setAutoProfile change daemon-side
-            // without this client ever seeing it.
-            if await observer.setRules(rules) {
-                loadedFrom = rules.rules.sorted { $0.priority > $1.priority }
-                saveError = nil
-            } else {
-                saveError = "The daemon rejected this change."
+        writer.enqueue(rules, save: observer.setRules) { saved, ok in
+            if ok { loadedFrom = saved }
+            saveError = ok ? nil : "The daemon rejected this change."
+        }
+    }
+}
+
+/// Coalesce keystrokes. Once a request is sent, finish it before writing a
+/// newer edit. Cancelling a task cannot retract an already delivered XPC call.
+@MainActor
+final class RuleSaveQueue: ObservableObject {
+    private var pending: RulesConfig?
+    private var worker: Task<Void, Never>?
+    private var version: UInt64 = 0
+    var isBusy: Bool { worker != nil }
+
+    func enqueue(_ rules: RulesConfig, delay: Duration = .milliseconds(250),
+                 save: @escaping (RulesConfig) async -> Bool,
+                 completed: @escaping (RulesConfig, Bool) -> Void) {
+        pending = rules
+        version &+= 1
+        guard worker == nil else { return }
+        worker = Task {
+            defer { worker = nil }
+            while let next = pending {
+                let observed = version
+                try? await Task.sleep(for: delay)
+                guard observed == version else { continue }
+                pending = nil
+                let ok = await save(next)
+                if observed == version { completed(next, ok) }
             }
         }
     }
@@ -256,16 +274,16 @@ private struct RuleRow: View {
                 Text("–")
                     .font(VentusFont.body(11))
                     .foregroundStyle(VentusPalette.ink3)
-                hourPicker($row.endHour)
+                hourPicker($row.endHour, last: 24)
             }
         default:
             Spacer(minLength: 0)
         }
     }
 
-    private func hourPicker(_ hour: Binding<Int>) -> some View {
+    private func hourPicker(_ hour: Binding<Int>, last: Int = 23) -> some View {
         Picker("", selection: hour) {
-            ForEach(0 ..< 24, id: \.self) { h in
+            ForEach(0 ... last, id: \.self) { h in
                 Text(String(format: "%02d:00", h)).tag(h)
             }
         }

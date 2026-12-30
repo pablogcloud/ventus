@@ -13,6 +13,10 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 FONTS_DIR="${RESOURCES_DIR}/Fonts"
 SWIFT_CACHE_DIR="${BUILD_DIR}/swift-cache"
 
+VERSION="$(bash "$PROJECT_DIR/scripts/version.sh" "${VENTUS_VERSION:-}")"
+BUILD_NUMBER="$(git -C "$PROJECT_DIR" rev-list --count HEAD 2>/dev/null)" || BUILD_NUMBER=""
+BUILD_NUMBER="${BUILD_NUMBER:-1}"
+
 mkdir -p "${SWIFT_CACHE_DIR}/clang"
 mkdir -p "${SWIFT_CACHE_DIR}/swiftpm"
 export CLANG_MODULE_CACHE_PATH="${SWIFT_CACHE_DIR}/clang"
@@ -23,7 +27,7 @@ rm -rf "${APP_DIR}"
 
 echo "[make-app.sh] Building VentusApp binary..."
 cd "${PROJECT_DIR}"
-swift build -c release --disable-sandbox
+swift build -c release --product VentusApp
 
 # Locate the built binary
 BINARY_PATH="${PROJECT_DIR}/.build/release/VentusApp"
@@ -33,19 +37,21 @@ if [ ! -f "${BINARY_PATH}" ]; then
 fi
 
 echo "[make-app.sh] Creating app bundle structure..."
+# Installer creates a root-owned bundle. Standard users must be able to
+# traverse it even if the build runs under a private umask.
+umask 022
 mkdir -p "${MACOS_DIR}"
 mkdir -p "${RESOURCES_DIR}"
 mkdir -p "${FONTS_DIR}"
 
 # Copy binary
-cp "${BINARY_PATH}" "${MACOS_DIR}/VentusApp"
-chmod +x "${MACOS_DIR}/VentusApp"
+install -m 755 "${BINARY_PATH}" "${MACOS_DIR}/VentusApp"
 
 # Bundle the brand fonts for both ATS registration and VentusTheme's launch-time
 # CoreText registration. Keeping a plain Fonts directory also makes the final
 # app bundle easy to inspect.
-cp "${PROJECT_DIR}/Sources/VentusApp/Resources/Fonts/Sora.ttf" "${FONTS_DIR}/"
-cp "${PROJECT_DIR}/Sources/VentusApp/Resources/Fonts/InstrumentSans.ttf" "${FONTS_DIR}/"
+install -m 644 "${PROJECT_DIR}/Sources/VentusApp/Resources/Fonts/Sora.ttf" "${FONTS_DIR}/"
+install -m 644 "${PROJECT_DIR}/Sources/VentusApp/Resources/Fonts/InstrumentSans.ttf" "${FONTS_DIR}/"
 
 # Create Info.plist
 cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
@@ -64,9 +70,9 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>0.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSMinimumSystemVersion</key>
@@ -80,6 +86,10 @@ cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
 </dict>
 </plist>
 EOF
+
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${CONTENTS_DIR}/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "${CONTENTS_DIR}/Info.plist"
+echo "[make-app.sh] Version ${VERSION} (build ${BUILD_NUMBER})"
 
 echo "[make-app.sh] Ad-hoc code signing..."
 codesign --force --deep -s - "${APP_DIR}"

@@ -5,6 +5,11 @@ import Foundation
 public protocol FanHardware: AnyObject {
     /// Number of fans reported by hardware (0 if unreadable).
     func fanCount() -> Int
+    /// A missing count is different from a successfully read zero.
+    func readableFanCount() -> Int?
+    /// Synchronous adapters confirm the applied target. Asynchronous devices
+    /// return the encoded target and implement FanTargetFeedback for readback.
+    func forceReporting(_ fan: Int, rpm: Double) -> Double?
     /// A fan's hardware maximum RPM (nil if unreadable).
     func fanMax(_ fan: Int) -> Double?
     /// A fan's current mode: 0 = auto, 1 = forced (nil if unreadable).
@@ -16,6 +21,24 @@ public protocol FanHardware: AnyObject {
     @discardableResult func toAuto(_ fan: Int) -> Bool
 }
 
+/// A controller with asynchronous target registers. The result of forceReporting
+/// is the encoded command to confirm, not evidence that the register changed.
+public protocol FanTargetFeedback: FanHardware {
+    func readFanTarget(_ fan: Int) -> Float?
+    @discardableResult func setFanTarget(_ fan: Int, rpm: Float) -> Bool
+}
+
+public extension FanHardware {
+    func readableFanCount() -> Int? {
+        let count = fanCount()
+        return count > 0 ? count : nil
+    }
+
+    func forceReporting(_ fan: Int, rpm: Double) -> Double? {
+        force(fan, rpm: rpm) ? rpm : nil
+    }
+}
+
 /// Exclusive owner of the fan hardware. Every SMC control write in the system
 /// flows through this one object on its own serial queue, so the control loop,
 /// watchdog, shutdown handler, and XPC commands can never interleave writes and
@@ -24,11 +47,9 @@ public protocol FanHardware: AnyObject {
 /// Design (fixes the "watchdog deadlocks behind a stalled write" flaw):
 /// - `submit(_:deadline:)` enqueues a command on the owner queue and waits up to
 ///   `deadline` for its real result. Callers NEVER touch hardware directly.
-/// - If the owner queue is wedged inside a hung `IOConnectCallStructMethod`, the
-///   caller's wait times out and returns `.timedOut`. The caller (watchdog/signal)
-///   then exits the process — our forced-mode claim drops on death and launchd
-///   restarts us into a startup restore. Dying is the correct, always-available
-///   backstop; you cannot interrupt a hung kernel call, so we never pretend to.
+/// - A timeout bounds the caller's wait and expires queued control work.
+///   It cannot cancel a kernel call in progress. The independent watchdog
+///   escalates persistent stalls and launchd restarts into a verified release.
 /// - `emergencyRestore` latches: afterwards every `apply`/`forceMax` is refused,
 ///   so a late control tick can never re-force fans after a rescue.
 public final class HardwareOwner: @unchecked Sendable {
@@ -56,6 +77,7 @@ public final class HardwareOwner: @unchecked Sendable {
     public enum Result: Sendable, Equatable {
         case ok
         case refusedLatched
+        case suspended
         /// No controllable fans exist on this Mac (e.g. MacBook Air). Control
         /// commands are a no-op; this is a normal state, not a failure.
         case noHardware
@@ -63,161 +85,245 @@ public final class HardwareOwner: @unchecked Sendable {
         case timedOut
     }
 
-    /// True when this Mac has at least one controllable fan.
-    public var hasControllableFans: Bool { effectiveFanCount() > 0 }
-
     private let hw: FanHardware
     private let logger: (String) -> Void
     private let queue = DispatchQueue(label: "com.formm.ventus.hwowner")
     private let stateLock = NSLock()
     private var latched = false
-    /// Baseline captured once at init. Live reads may raise this count so a
-    /// transiently-unreadable FNum self-heals, but can never lower it and make
-    /// a previously expected fan disappear from verification.
-    private let expectedFanCount: Int
+    private var suspended = false
+    private var sleepID: UInt64 = 0
+    private var generation: UInt64 = 0
+    // A probed slot establishes a lower bound. Only a positive FNum can
+    // establish that the inventory is complete for the current owner.
+    private var reportedFanCount = 0
+    private var expectedFanCount = 0
+    private var verifiedFanless = false
+    private var targets: [Int: Double] = [:]
 
     public init(hardware: FanHardware, logger: @escaping (String) -> Void = { _ in }) {
-        self.hw = hardware
+        hw = hardware
         self.logger = logger
-        self.expectedFanCount = max(hardware.fanCount(), 0)
-        logger("[HardwareOwner] Initialized, expected fan count: \(expectedFanCount)")
+        _ = refreshFanCount()
+        logger("[HardwareOwner] Initialized, expected fan count: \(fanCount)")
     }
 
+    public var fanCount: Int { stateLock.withLock { expectedFanCount } }
+    public var hasControllableFans: Bool {
+        stateLock.withLock { reportedFanCount > 0 && reportedFanCount == expectedFanCount }
+    }
+    public var isVerifiedFanless: Bool { stateLock.withLock { verifiedFanless } }
     public var isLatched: Bool { stateLock.withLock { latched } }
+    public var isSuspended: Bool { stateLock.withLock { suspended } }
+    public var issuedTargets: [Int: Double] { stateLock.withLock { targets } }
 
-    private func effectiveFanCount() -> Int {
-        max(expectedFanCount, hw.fanCount())
+    // Once a slot is discovered it remains mandatory, even if FNum disappears.
+    // Never hold stateLock across I/O. One count snapshot per command.
+    @discardableResult
+    public func refreshFanCount() -> Int {
+        remember(hw.readableFanCount() ?? 0)
     }
 
-    /// Submits a command and waits up to `deadline` for its real result.
-    /// Deadlock-free: the caller waits on a semaphore, never on a lock held
-    /// across hardware I/O.
-    @discardableResult
-    public func submit(_ command: Command, deadline: TimeInterval) -> Result {
-        // Reject non-emergency work before enqueue once latched (cheap fast path;
-        // re-checked on the owner queue to close the enqueue-order window).
-        switch command {
-        case .apply, .forceMaxAll:
-            if isLatched { return .refusedLatched }
-        case .restore, .emergencyRestore:
-            break
+    private func remember(_ count: Int, fromProbe: Bool = false) -> Int {
+        stateLock.withLock {
+            if !fromProbe { reportedFanCount = max(reportedFanCount, count) }
+            expectedFanCount = max(expectedFanCount, count)
+            if expectedFanCount > 0 { verifiedFanless = false }
+            return expectedFanCount
         }
+    }
 
-        let sem = DispatchSemaphore(value: 0)
-        var result: Result = .timedOut
-        queue.async { [weak self] in
-            guard let self = self else { sem.signal(); return }
-            result = self.execute(command)
-            sem.signal()
+    /// Inhibit commands before queuing the sleep restore. An older control tick
+    /// cannot become valid again when the next wake clears the inhibition.
+    public func suspendControl() {
+        stateLock.withLock {
+            suspended = true
+            sleepID &+= 1
+            generation &+= 1
         }
-        if sem.wait(timeout: .now() + deadline) == .timedOut {
-            logger("[HardwareOwner] Command timed out after \(deadline)s (owner queue may be wedged)")
+    }
+
+    /// Sample this before reading sensors. A restore invalidates even those
+    /// ticks that are still collecting their inputs when the handoff begins.
+    public var controlGeneration: UInt64 { stateLock.withLock { generation } }
+    public var suspensionID: UInt64 { stateLock.withLock { sleepID } }
+
+    public func resumeControl(after id: UInt64) {
+        stateLock.withLock {
+            guard sleepID == id && suspended else { return }
+            suspended = false
+            generation &+= 1
+        }
+    }
+
+    private final class Completion: @unchecked Sendable {
+        let done = DispatchSemaphore(value: 0)
+        var result: Result = .timedOut // Read only after a successful wait.
+    }
+
+    @discardableResult
+    public func submit(_ command: Command, deadline: TimeInterval, sampledGeneration: UInt64? = nil) -> Result {
+        let until = DispatchTime.now() + deadline
+        let ticket = stateLock.withLock { () -> UInt64 in
+            switch command {
+            case .emergencyRestore:
+                latched = true
+                generation &+= 1
+            case .restore:
+                generation &+= 1
+            case .apply, .forceMaxAll:
+                return sampledGeneration ?? generation
+            }
+            return generation
+        }
+        let completion = Completion()
+        queue.async { [self] in
+            defer { completion.done.signal() }
+            switch command {
+            case .emergencyRestore, .restore:
+                // A restore should still run if the submitting caller timed out.
+                completion.result = restoreAllVerified()
+            case .apply(let requested):
+                completion.result = apply(requested, ticket: ticket, until: until)
+            case .forceMaxAll:
+                completion.result = apply(nil, ticket: ticket, until: until)
+            }
+        }
+        guard completion.done.wait(timeout: until) == .success else {
+            logger("[HardwareOwner] Command timed out after \(deadline)s")
             return .timedOut
         }
-        return result
+        return completion.result
     }
 
-    // MARK: - Owner-queue execution (single-threaded by construction)
-
-    private func execute(_ command: Command) -> Result {
-        let latchedNow = stateLock.withLock { latched }
-        switch command {
-        case .apply(let targets):
-            if latchedNow { return .refusedLatched }
-            // Defense in depth: an owner over a fanless Mac (Air) can NEVER force a
-            // fan, even if a caller mistakenly submits control. Fanless is the
-            // normal state, not an error to defend against downstream.
-            guard effectiveFanCount() > 0 else { return .noHardware }
-            var failures: [Int] = []
-            for t in targets where !hw.force(t.fan, rpm: t.rpm) {
-                failures.append(t.fan)
-            }
-            return failures.isEmpty ? .ok : .failed("apply failed on fans \(failures)")
-
-        case .forceMaxAll:
-            if latchedNow { return .refusedLatched }
-            guard effectiveFanCount() > 0 else { return .noHardware }
-            let count = effectiveFanCount()
-            let fanRange = 0 ..< count
-            var failures: [Int] = []
-            for f in fanRange {
-                let maxRPM = hw.fanMax(f) ?? 6800
-                if !hw.force(f, rpm: maxRPM) { failures.append(f) }
-            }
-            return failures.isEmpty ? .ok : .failed("forceMax failed on fans \(failures)")
-
-        case .restore:
-            return restoreAllVerified()
-
-        case .emergencyRestore:
-            stateLock.withLock { latched = true }
-            logger("[HardwareOwner] EMERGENCY LATCH engaged")
-            return restoreAllVerified()
+    private func refusal(_ ticket: UInt64, until: DispatchTime) -> Result? {
+        stateLock.withLock {
+            if latched { return .refusedLatched }
+            if suspended || ticket != generation { return .suspended }
+            if DispatchTime.now() >= until { return .timedOut }
+            return nil
         }
     }
 
-    /// All-or-fail restore: every expected fan must read back mode 0. When FNum
-    /// is genuinely unknown, probe known fan slots and certify only readable,
-    /// verified fans. An unreadable forced fan is not reachable in practice:
-    /// `forceFan` must read that fan's min/max envelope before it can force mode.
-    private func restoreAllVerified() -> Result {
-        let count = effectiveFanCount()
+    // Nil requests the per-fan hardware maximum. An empty list is never success.
+    private func apply(_ requested: [FanTarget]?, ticket: UInt64, until: DispatchTime) -> Result {
+        if let reason = refusal(ticket, until: until) { return reason }
+        let count = refreshFanCount()
+        guard count > 0 else { return .noHardware }
+        guard hasControllableFans else { return .failed("fan inventory incomplete") }
+        if let requested {
+            guard requested.count == count, Set(requested.map(\.fan)) == Set(0..<count),
+                  requested.allSatisfy({ $0.rpm.isFinite && $0.rpm >= 0 }) else {
+                return .failed("incomplete or invalid fan target set")
+            }
+        }
         var failures: [Int] = []
-        var verified = 0
+        var expected: [Int: Double] = [:]
+        stateLock.withLock { targets.removeAll(keepingCapacity: true) }
+        for index in 0..<count {
+            let fan = requested?[index].fan ?? index
+            let rpm = requested?[index].rpm ?? hw.fanMax(fan)
+            if let reason = refusal(ticket, until: until) { return reason }
+            guard let rpm, rpm.isFinite, requested != nil || rpm > 0,
+                  let applied = hw.forceReporting(fan, rpm: rpm), applied.isFinite, applied >= 0 else {
+                failures.append(fan)
+                continue
+            }
+            expected[fan] = applied
+        }
+        guard failures.isEmpty else { return .failed("force failed on fans \(failures)") }
+        if let registers = hw as? FanTargetFeedback,
+           let failure = confirm(expected, using: registers, ticket: ticket, until: until) {
+            return failure
+        }
+        // Commit the complete set together. A concurrent handoff or an expired
+        // kernel call must not publish targets after control has been revoked.
+        return stateLock.withLock {
+            if latched { return .refusedLatched }
+            if suspended || ticket != generation { return .suspended }
+            if DispatchTime.now() >= until { return .timedOut }
+            targets = expected
+            return .ok
+        }
+    }
 
-        // Issue the auto write to EVERY reachable fan first — verification
-        // retries sleep, and a later fan must not wait behind an earlier fan's
-        // retry budget for its safety write.
-        var candidates: [Int] = []
-        if count > 0 {
-            for f in 0 ..< count {
-                if hw.readMode(f) != nil {
-                    candidates.append(f)
-                } else {
-                    failures.append(f)
+    // The SMC can acknowledge the preload while keeping the old register until
+    // forced mode takes effect. Start every fan before polling, then reissue
+    // only a mismatched target, once, without changing mode or waiting a tick.
+    private func confirm(_ expected: [Int: Double], using registers: FanTargetFeedback,
+                         ticket: UInt64, until: DispatchTime) -> Result? {
+        let start = DispatchTime.now()
+        let retryAfter = start + .milliseconds(100)
+        let limit = min(until, start + .milliseconds(800))
+        var corrected = Set<Int>()
+        while true {
+            var matched = true
+            for fan in 0..<expected.count {
+                if let reason = refusal(ticket, until: limit) { return reason }
+                guard let rpm = expected[fan], registers.readMode(fan) == 1,
+                      let actual = registers.readFanTarget(fan), actual.isFinite else {
+                    matched = false
+                    continue
+                }
+                if actual == Float(rpm) { continue }
+                matched = false
+                guard DispatchTime.now() >= retryAfter, corrected.insert(fan).inserted else { continue }
+                if let reason = refusal(ticket, until: limit) { return reason }
+                guard registers.setFanTarget(fan, rpm: Float(rpm)) else {
+                    return .failed("target correction failed on fan \(fan)")
                 }
             }
-        } else {
-            candidates = (0 ..< 8).filter { hw.readMode($0) != nil }
+            if matched { return nil }
+            if let reason = refusal(ticket, until: limit) { return reason }
+            usleep(25_000)
         }
-        for f in candidates {
-            _ = hw.toAuto(f)
-        }
-        for f in candidates {
-            if verifiedAutoMode(f) {
-                verified += 1
-            } else {
-                failures.append(f)
-            }
-        }
-
-        if !failures.isEmpty {
-            return .failed("restore could not verify fans \(failures)")
-        }
-        return finishRestore(verified: verified, count: count)
     }
 
-    /// The SMC can report a stale FxMd for a beat after the auto write lands
-    /// (observed on M-series: write succeeds, fans revert, immediate readback
-    /// still says forced). Poll briefly, re-issuing the auto write between
-    /// polls, before declaring the restore unverified.
-    private func verifiedAutoMode(_ f: Int) -> Bool {
-        for attempt in 0 ..< 6 {
-            if hw.readMode(f) == 0 { return true }
+    private func restoreAllVerified() -> Result {
+        let liveCount = hw.readableFanCount()
+        var count = remember(liveCount ?? 0)
+        if !hasControllableFans {
+            // A failing read must never be taken as evidence of a fanless Mac.
+            // Probe slots before accepting repeated explicit zero readings.
+            let discovered = (0 ..< 10).filter { fan in
+                if hw.readMode(fan) != nil { return true }
+                guard let maximum = hw.fanMax(fan) else { return false }
+                return maximum.isFinite && maximum > 0
+            }
+            if let last = discovered.last {
+                count = remember(last + 1, fromProbe: true)
+            } else if count == 0 && liveCount == 0 {
+                let second = hw.readableFanCount()
+                let third = hw.readableFanCount()
+                count = remember(max(second ?? 0, third ?? 0))
+                if second == 0 && third == 0 && count == 0 {
+                    stateLock.withLock { verifiedFanless = expectedFanCount == 0 }
+                    if isVerifiedFanless { return .noHardware }
+                }
+            }
+            guard count > 0 else { return .failed("fan count unknown; cannot certify") }
+        }
+
+        // Attempt release even when a known slot's mode cannot be read. Write
+        // all slots before the first verification delay. A stale auto reading
+        // immediately after a force must never suppress a needed write.
+        for fan in 0..<count {
+            _ = hw.toAuto(fan)
+        }
+        var pending = Set(0..<count)
+        for attempt in 0..<6 {
+            pending = pending.filter { hw.readMode($0) != 0 }
+            if pending.isEmpty { break }
             if attempt < 5 {
                 usleep(100_000)
-                _ = hw.toAuto(f)
+                for fan in pending.sorted() { _ = hw.toAuto(fan) }
             }
         }
-        return false
-    }
-
-    private func finishRestore(verified: Int, count: Int) -> Result {
-        if verified == 0 {
-            if count == 0 {
-                return .failed("fan count unknown; cannot certify")
-            }
-            return .failed("restore verified zero fans")
+        stateLock.withLock {
+            targets = targets.filter { pending.contains($0.key) }
+        }
+        guard hasControllableFans else { return .failed("fan count unknown; cannot certify") }
+        guard pending.isEmpty, fanCount == count else {
+            return .failed("restore could not verify fans \(pending.sorted())")
         }
         return .ok
     }

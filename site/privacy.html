@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy — Ventus</title>
+<meta name="description" content="What Ventus collects: nothing. The app has no analytics and no accounts; the website counts page views without cookies and without identifying anyone.">
+<link rel="canonical" href="https://iventus.app/privacy.html">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="robots" content="index,follow">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;800&family=Instrument+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;padding:0;background:oklch(0.985 0.005 150);color:oklch(0.24 0.02 160);
+    font-family:'Instrument Sans',system-ui,sans-serif;-webkit-font-smoothing:antialiased;}
+  a{color:oklch(0.52 0.13 155);text-decoration:none}
+  a:hover{color:oklch(0.42 0.13 155);text-decoration:underline}
+  .wrap{max-width:720px;margin:0 auto;padding:56px 32px 96px}
+  h1{font-family:Sora,sans-serif;font-size:42px;font-weight:800;letter-spacing:-1.4px;margin:0 0 8px}
+  h2{font-family:Sora,sans-serif;font-size:20px;font-weight:600;letter-spacing:-0.4px;margin:40px 0 10px}
+  p,li{font-size:17px;line-height:1.6;color:oklch(0.38 0.02 160)}
+  .lede{font-size:19px;color:oklch(0.45 0.02 160)}
+  .date{font-size:14px;color:oklch(0.55 0.02 160);margin:0 0 32px}
+  .box{background:oklch(0.95 0.03 155);border:1px solid oklch(0.88 0.05 155);
+    border-radius:14px;padding:18px 20px;margin:28px 0}
+  .box p{margin:0;color:oklch(0.32 0.06 160)}
+  footer{margin-top:56px;padding-top:24px;border-top:1px solid oklch(0.9 0.01 160);
+    font-size:14px;color:oklch(0.55 0.02 160)}
+  .wrap { overflow-wrap:anywhere }
+  @media(max-width:480px) {
+    .wrap { padding:36px 18px 54px }
+    h1 { font-size:32px }
+    a.dl { box-sizing:border-box;max-width:100%;padding:16px 18px }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Privacy</h1>
+  <p class="date">Last updated 29 December 2026</p>
+
+  <p class="lede">Ventus keeps your sensor readings and fan settings on your Mac.
+  The app can check for a new version. The website counts page views.</p>
+
+  <h2>The app</h2>
+  <p>Ventus has no in-app analytics, crash reporting or user accounts.</p>
+  <p>By default, the app checks <code>iventus.app/version.json</code> for a new version
+  when you open the menu-bar panel. It normally checks at most once every six hours.
+  This request contains no fan settings, sensor readings, account details or serial number.
+  The server receives your IP address, user agent and the time of the request.</p>
+  <p>To disable the request, open the Ventus panel and turn off <strong>Check for updates</strong>.
+  Ventus does not download or install updates automatically.</p>
+  <p>Separately, when <em>you</em> click a link — the tip button, a support link — Ventus hands that
+  URL to your default browser. The app itself is not making that request.</p>
+
+  <div class="box">
+    <p>You do not have to take our word for it. Ventus is source-available: read
+    <a href="https://github.com/pablogcloud/ventus">the source</a>. The distribution build uses
+    <code>UpdateChecker.swift</code> for this request.</p>
+  </div>
+
+  <h2>This website</h2>
+  <p>This site is static. There is no advertising pixel, no tag manager, no cookie set by us, and
+  nothing that can follow you to another site.</p>
+  <p>We do count page views, using Cloudflare Web Analytics. It records that a page was loaded and
+  where the visit came from; it does not use cookies, does not fingerprint your browser, and has no
+  way to recognise you on a second visit or on anyone else&rsquo;s website. We chose it over the
+  usual options precisely because it cannot build a profile of you &mdash; we want to know whether
+  an article sent ten people or a thousand, not who they are.</p>
+  <p>The page stores a short label for the first visit in the current tab. This can be a direct visit, a campaign or a referral
+  &mdash; something like <code>s-github__m-referral</code> &mdash; in <code>sessionStorage</code>.
+  When you click through to buy, that label is attached to the checkout so we can tell which link
+  actually led to a sale. The page does not generate a visitor ID. The label expires when
+  you close the tab, and it is never sent anywhere except to Stripe as part of a checkout you chose
+  to start.</p>
+  <p>Between that counter and the page&rsquo;s own assets, this page contacts a few services we do
+  not control. Each necessarily sees your IP address and user agent:</p>
+  <ul>
+    <li><strong>fonts.googleapis.com</strong> and <strong>fonts.gstatic.com</strong> — the web fonts
+    (Sora and Instrument Sans).</li>
+    <li><strong>Cloudflare Insights</strong> (<code>static.cloudflareinsights.com</code> for the
+    script, <code>cloudflareinsights.com</code> for the measurement it sends) — the page-view
+    counter described above.</li>
+  </ul>
+  <h2>Payment</h2>
+  <p>When buying Ventus, payment is processed by Stripe. Your card details are handled by Stripe and
+  are never seen by or sent to us; we receive only what is needed to deliver your purchase and
+  provide support, such as your email address and the fact that a payment succeeded. Stripe's own
+  <a href="https://stripe.com/privacy">privacy policy</a> governs the data they hold.</p>
+
+  <h2>Contact</h2>
+  <p>For anything touching a purchase — a question about your order, or a request to delete what we
+  hold about it — reply to your Stripe receipt. That reaches us privately, and it is the right
+  channel precisely because it should not be public: a GitHub issue would publish your email address
+  and your purchase for anyone to read.</p>
+  <p>For bugs and questions that involve no personal detail, the
+  <a href="https://github.com/pablogcloud/ventus/issues">issue tracker</a> is the better place —
+  other people with the same Mac benefit from the answer.</p>
+
+  <footer>
+    <a href="/">&larr; Back to Ventus</a>
+  </footer>
+</div>
+<!-- Cloudflare Web Analytics --><script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "85aa702875034dbaa5db53acd1ee0adb"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>

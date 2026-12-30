@@ -3,8 +3,6 @@ import VentusCore
 
 struct DashboardTabView: View {
     @ObservedObject var observer: DaemonClientObserver
-    @State private var histories: [String: [Double]] = [:]
-
 
     var body: some View {
         ScrollView {
@@ -22,22 +20,18 @@ struct DashboardTabView: View {
             .padding(20)
         }
         .background(Color.clear)
-        .onAppear {
-            if let status = observer.status {
-                appendHistory(status)
-            }
-        }
-        .onChange(of: observer.status?.timestamp) { _, _ in
-            if let status = observer.status {
-                appendHistory(status)
-            }
-        }
     }
 
     private func dashboard(_ status: TelemetrySnapshot) -> some View {
         // Plain stacks, not Grid/LazyVGrid: spanning cells resolve column
         // widths unpredictably; equal thirds via maxWidth on each card.
         VStack(spacing: 14) {
+            if let fault = status.fault {
+                Label(fault, systemImage: "exclamationmark.triangle")
+                    .font(VentusFont.body(12, weight: .semibold))
+                    .foregroundStyle(VentusPalette.warn)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             DieHeatMap(status: status)
                 .frame(maxWidth: .infinity)
                 .ventusCard()
@@ -45,7 +39,7 @@ struct DashboardTabView: View {
             HStack(alignment: .top, spacing: 14) {
                 ThermalGaugeCard(
                     title: "CPU package",
-                    temperature: status.temperature(for: "cpu_perf") ?? status.hottestTemperature,
+                    temperature: status.temperature(for: "cpu_perf") ?? status.temperature(for: "cpu_eff"),
                     peak: status.peakTemperature(for: "cpu_perf")
                 )
                 .frame(maxWidth: .infinity)
@@ -65,7 +59,7 @@ struct DashboardTabView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
 
-            ThermalHistoryCard(status: status, histories: histories)
+            ThermalHistoryCard(status: status, history: observer.history)
                 .frame(maxWidth: .infinity)
                 .ventusCard()
 
@@ -77,15 +71,6 @@ struct DashboardTabView: View {
         }
     }
 
-    private func appendHistory(_ status: TelemetrySnapshot) {
-        for sensor in status.sensors {
-            var values = histories[sensor.groupName, default: []]
-            if values.last != sensor.maxTemp || values.isEmpty {
-                values.append(sensor.maxTemp)
-            }
-            histories[sensor.groupName] = Array(values.suffix(300))
-        }
-    }
 }
 
 private struct DieHeatMap: View {
@@ -148,11 +133,8 @@ private struct DieHeatMap: View {
                         .frame(width: width * 0.87, alignment: .leading)
                         .position(x: width / 2, y: height * 0.05)
 
-                    // Sensor reality on this die (validated via sensordump):
-                    // one shared CPU-cluster sensor set (E-cores have no
-                    // separate sensor), 3 GPU cluster sensors, an 11-sensor
-                    // SoC die grid, board (tdev) sensors, and nothing for the
-                    // Neural Engine.
+                    // Some dies expose one shared CPU-cluster sensor set.
+                    let efficiencyGroup = status.efficiencyGroup
                     let pGrid = grid(for: chip.pCores, maxColumns: 4)
                     let eGrid = grid(for: chip.eCores, maxColumns: 4)
                     let gpuGrid = grid(for: chip.gpuCores, maxColumns: 8)
@@ -170,12 +152,12 @@ private struct DieHeatMap: View {
 
                     DieRegion(
                         name: "E-CORES",
-                        temperature: status.temperature(for: "cpu_perf"),
-                        temps: status.temps(for: "cpu_perf"),
+                        temperature: status.temperature(for: efficiencyGroup),
+                        temps: status.temps(for: efficiencyGroup),
                         range: dieRange,
                         tileColumns: eGrid.columns,
                         tileRows: eGrid.rows,
-                        annotation: "shared"
+                        annotation: efficiencyGroup == "cpu_eff" ? nil : "shared"
                     )
                     .frame(width: width * 0.25, height: height * 0.315)
                     .position(x: width * 0.19, y: height * 0.7)
@@ -510,7 +492,7 @@ private struct PackagePowerCard: View {
 
 private struct ThermalHistoryCard: View {
     let status: TelemetrySnapshot
-    let histories: [String: [Double]]
+    let history: ThermalHistory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -526,7 +508,7 @@ private struct ThermalHistoryCard: View {
                             .font(VentusFont.number(13, weight: .semibold))
                             .foregroundStyle(VentusPalette.ink)
                     }
-                    Sparkline(values: histories[sensor.groupName] ?? [sensor.maxTemp])
+                    Sparkline(values: history.groups[sensor.groupName] ?? [])
                         .frame(height: 34)
                 }
             }
@@ -535,41 +517,27 @@ private struct ThermalHistoryCard: View {
 }
 
 private struct Sparkline: View {
-    let values: [Double]
+    let values: [ThermalHistory.Sample]
 
     var body: some View {
         Canvas { context, size in
-            let normalizedValues = values.count == 1 ? [values[0], values[0]] : values
-            let points = normalizedValues.enumerated().map { index, value in
-                CGPoint(
-                    x: CGFloat(index) / CGFloat(max(normalizedValues.count - 1, 1)) * size.width,
-                    y: size.height - CGFloat(min(max((value - 35) / 60, 0), 1)) * size.height
-                )
-            }
-
-            guard let first = points.first, let last = points.last else { return }
+            guard let newest = values.last, let oldest = values.first else { return }
+            let span = max(10, newest.time.timeIntervalSince(oldest.time))
+            let margin: CGFloat = 3
             var line = Path()
-            line.move(to: first)
-            for point in points.dropFirst() {
-                line.addLine(to: point)
-            }
-
-            var area = line
-            area.addLine(to: CGPoint(x: last.x, y: size.height))
-            area.addLine(to: CGPoint(x: first.x, y: size.height))
-            area.closeSubpath()
-
-            context.fill(
-                area,
-                with: .linearGradient(
-                    Gradient(colors: [
-                        VentusPalette.accent.opacity(0.26),
-                        VentusPalette.accent.opacity(0),
-                    ]),
-                    startPoint: .zero,
-                    endPoint: CGPoint(x: 0, y: size.height)
+            var last = CGPoint.zero
+            for (index, sample) in values.enumerated() {
+                let elapsed = newest.time.timeIntervalSince(sample.time)
+                last = CGPoint(
+                    x: margin + (size.width - 2 * margin) * CGFloat(1 - elapsed / span),
+                    y: size.height - margin - CGFloat(min(max((sample.value - 25) / 75, 0), 1)) * (size.height - 2 * margin)
                 )
-            )
+                if index == 0 || sample.breakBefore {
+                    line.move(to: last)
+                } else {
+                    line.addLine(to: last)
+                }
+            }
             context.stroke(
                 line,
                 with: .color(VentusPalette.accent),
@@ -589,7 +557,7 @@ private struct FanStatusCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VentusSectionHeader(title: "Fans")
+            VentusSectionHeader(title: "Fans", detail: status.controlDescription)
             if status.fans.isEmpty {
                 Text(
                     status.isFanControlAvailable
@@ -613,11 +581,16 @@ private struct FanStatusCard: View {
                                 }
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                    Text(String(format: "%.0f", fan.actualRPM))
+                                    Text(fan.measuredRPM.map { String(format: "%.0f", $0) } ?? "--")
                                         .font(VentusFont.number(22, weight: .bold))
                                     Text("rpm")
                                         .font(VentusFont.body(11, weight: .medium))
                                         .foregroundStyle(VentusPalette.ink3)
+                                }
+                                if let rpm = fan.effectiveRPM {
+                                    Text("Target " + String(format: "%.0f rpm", rpm))
+                                        .font(VentusFont.body(10))
+                                        .foregroundStyle(VentusPalette.ink2)
                                 }
                                 Text(ventusFanLabel(index: fan.fanIndex))
                                     .font(VentusFont.body(11, weight: .semibold))

@@ -14,21 +14,14 @@ struct VentusApp: App {
     }
 
     var body: some Scene {
-        // The menu-bar item + panel are hosted by AppDelegate via AppKit.
-        // SwiftUI's MenuBarExtra(.window) does NOT reliably re-render its
-        // content on state changes, and NSPopover on macOS 26 wraps content in
-        // a Liquid Glass frame (NSGlassView + 13pt margins + arrow) that can't
-        // be tinted to match the Ventus surface. A borderless anchored NSPanel
-        // gives the clean rounded card from the approved mockup.
-        // (SceneBuilder can't gate defaultLaunchBehavior(.suppressed) behind
-        // #available on the macOS 14 target; AppDelegate closes the
-        // auto-presented launch window instead.)
-        Window("Ventus", id: "mainWindow") {
-            MainWindowView(observer: appDelegate.daemonClient)
-        }
-        // Keep the system window controls above the SwiftUI content.
-        .windowStyle(.titleBar)
-        .keyboardShortcut("1", modifiers: .command)
+        // Both windows are owned by AppKit. Launch directly into the menu bar.
+        Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Open Ventus…") { appDelegate.showDashboard() }
+                        .keyboardShortcut("1", modifiers: .command)
+                }
+            }
     }
 }
 
@@ -44,12 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var sessionContext = SessionContextProvider(observer: daemonClient)
     private var statusItem: NSStatusItem?
     private var panel: NSPanel?
+    private var dashboard: NSWindow?
     private let panelUpdates = PanelUpdates()
     private var clickMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
-    // Menu-bar app: closing the main window (including the close-at-launch
-    // below) must never quit the app.
+    // Closing the dashboard must leave the menu bar item and service available.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -65,13 +58,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         NSApp.setActivationPolicy(.accessory)   // menu-bar-only, no dock icon
-
-        // Menu-bar app: close the main window SwiftUI auto-presents at launch.
-        DispatchQueue.main.async {
-            NSApp.windows
-                .filter { $0.identifier?.rawValue == "mainWindow" }
-                .forEach { $0.close() }
-        }
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
@@ -236,6 +222,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return image
     }
 
+    // Give the three native buttons their own title bar. A full-size SwiftUI
+    // host can otherwise cover them even when Accessibility lists the buttons.
+    static func makeDashboard(observer: DaemonClientObserver) -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 920, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered, defer: false
+        )
+        window.identifier = NSUserInterfaceItemIdentifier("mainWindow")
+        window.title = "Ventus"
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.contentView = NSHostingView(rootView: MainWindowView(observer: observer) { [weak window] in
+            window?.performClose(nil)
+        })
+        return window
+    }
+
+    func showDashboard() {
+        closePanel()
+        if dashboard == nil {
+            let window = Self.makeDashboard(observer: daemonClient)
+            window.center()
+            window.setFrameAutosaveName("mainWindow")
+            dashboard = window
+        }
+        guard let dashboard else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        if dashboard.isMiniaturized { dashboard.deminiaturize(nil) }
+        dashboard.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func togglePanel(_ sender: NSStatusBarButton) {
         #if DEBUG
         // An explicit user toggle always wins: clear any debug pin so the
@@ -267,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self else { return }
                     // The menu bar can be hosted by another process. Let
                     // togglePanel handle that click once, on mouse-up.
-                    if Self.dismissesPanel(event.type, at: NSEvent.mouseLocation, item: self.menuItemFrame) {
+                    if Self.dismissesPanel(event.type, at: NSEvent.mouseLocation, item: self.menuItemHitArea) {
                         self.closePanel()
                     }
                 }
@@ -280,6 +298,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return nil
         }
         return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    private var menuItemHitArea: NSRect? {
+        guard let item = menuItemFrame, let screen = statusItem?.button?.window?.screen else { return nil }
+        return Self.menuHitArea(item, screen: screen.frame, visible: screen.visibleFrame)
+    }
+
+    // macOS accepts clicks against the top edge, including the space above
+    // and below the shorter button on a display with a camera housing.
+    static func menuHitArea(_ item: NSRect, screen: NSRect, visible: NSRect) -> NSRect {
+        let bottom = min(item.minY, visible.maxY)
+        return NSRect(x: item.minX, y: bottom, width: item.width, height: screen.maxY - bottom)
     }
 
     static func dismissesPanel(_ event: NSEvent.EventType, at point: NSPoint, item: NSRect?) -> Bool {
@@ -306,11 +336,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
-    static func makeMenuPanel(observer: DaemonClientObserver, updates: PanelUpdates) -> NSPanel {
+    static func makeMenuPanel(
+        observer: DaemonClientObserver, updates: PanelUpdates, openDashboard: @escaping () -> Void = {}
+    ) -> NSPanel {
         let host = FirstMouseHostingView(
             rootView: PopoverView(
                 observer: observer,
-                showMainWindow: .constant(false),
+                openMainWindow: openDashboard,
                 updates: updates
             )
         )
@@ -344,7 +376,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makePanel() -> NSPanel {
-        let panel = Self.makeMenuPanel(observer: daemonClient, updates: panelUpdates)
+        let panel = Self.makeMenuPanel(observer: daemonClient, updates: panelUpdates) { [weak self] in
+            self?.showDashboard()
+        }
 
         // Borderless windows grow UPWARD from their bottom-left origin. When
         // the SwiftUI content changes height (authorization card, warnings),

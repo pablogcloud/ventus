@@ -11,5 +11,5 @@ import Foundation
 /// `scripts/release.sh` checks this value against the version it is packaging
 /// and refuses to build if they disagree, so the two cannot drift again.
 public enum VentusVersion {
-    public static let current = "1.1.5"
+    public static let current = "1.1.6"
 }

@@ -123,7 +123,7 @@ struct VentusUnavailableState: View {
 
 struct MainWindowView: View {
     @ObservedObject var observer: DaemonClientObserver
-    @Environment(\.dismissWindow) private var dismissWindow
+    let closeWindow: () -> Void
     @State private var selectedTab = 0
     @State private var showTipJar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -194,7 +194,7 @@ struct MainWindowView: View {
             }
 
             Button {
-                dismissWindow(id: "mainWindow")
+                closeWindow()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .semibold))

@@ -192,8 +192,7 @@ struct MainWindowView: View {
                 SupportLink { showTipJar = true }
             }
         }
-        .padding(.leading, 78)
-        .padding(.trailing, 18)
+        .padding(.horizontal, 18)
         .frame(height: 48)
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) {

@@ -26,7 +26,8 @@ struct VentusApp: App {
         Window("Ventus", id: "mainWindow") {
             MainWindowView(observer: appDelegate.daemonClient)
         }
-        .windowStyle(.hiddenTitleBar)
+        // Keep the system window controls above the SwiftUI content.
+        .windowStyle(.titleBar)
         .keyboardShortcut("1", modifiers: .command)
     }
 }
@@ -285,15 +286,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 
-    private func makePanel() -> NSPanel {
+    static func makeMenuPanel(observer: DaemonClientObserver, updates: PanelUpdates) -> NSPanel {
         let host = FirstMouseHostingView(
             rootView: PopoverView(
-                observer: daemonClient,
+                observer: observer,
                 showMainWindow: .constant(false),
-                updates: panelUpdates
+                updates: updates
             )
         )
-        host.sizingOptions = [.preferredContentSize]
+        // The panel measures fittingSize before it is shown. A preferred
+        // content size alone leaves this deferred window at zero by zero.
+        // Standard bounds also track changes in the height of the controls.
+        host.sizingOptions = .standardBounds
 
         let panel = KeyablePanel(
             contentRect: .zero,
@@ -316,6 +320,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.animationBehavior = .none
         host.layoutSubtreeIfNeeded()
         panel.setContentSize(host.fittingSize)
+        return panel
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = Self.makeMenuPanel(observer: daemonClient, updates: panelUpdates)
 
         // Borderless windows grow UPWARD from their bottom-left origin. When
         // the SwiftUI content changes height (authorization card, warnings),

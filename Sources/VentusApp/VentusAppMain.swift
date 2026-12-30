@@ -177,7 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, let window = note.object as? NSWindow else { return }
-                if window !== self.panel, self.panel?.isVisible == true {
+                if window !== self.panel, window !== self.statusItem?.button?.window,
+                   self.panel?.isVisible == true {
                     self.closePanel()
                 }
             }
@@ -261,10 +262,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if clickMonitor == nil {
             clickMonitor = NSEvent.addGlobalMonitorForEvents(
                 matching: [.leftMouseDown, .rightMouseDown]
-            ) { [weak self] _ in
-                Task { @MainActor in self?.closePanel() }
+            ) { [weak self] event in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // The menu bar can be hosted by another process. Let
+                    // togglePanel handle that click once, on mouse-up.
+                    if Self.dismissesPanel(event.type, at: NSEvent.mouseLocation, item: self.menuItemFrame) {
+                        self.closePanel()
+                    }
+                }
             }
         }
+    }
+
+    private var menuItemFrame: NSRect? {
+        guard let button = statusItem?.button, let window = button.window, window.screen != nil else {
+            return nil
+        }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    static func dismissesPanel(_ event: NSEvent.EventType, at point: NSPoint, item: NSRect?) -> Bool {
+        guard event == .leftMouseDown, let item else { return true }
+        return !item.insetBy(dx: -1, dy: -1).contains(point)
     }
 
     private func closePanel() {
@@ -535,8 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         var cardLeft = visible.maxX - 8 - cardWidth
         var anchorY = visible.maxY
-        if let button, let buttonWindow, buttonWindow.screen != nil {
-            let buttonFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        if let buttonFrame = menuItemFrame {
             // Left edges flush: the panel hangs from the icon rather than
             // reaching back towards it.
             cardLeft = buttonFrame.minX

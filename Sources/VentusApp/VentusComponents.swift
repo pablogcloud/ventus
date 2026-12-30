@@ -123,6 +123,7 @@ struct VentusUnavailableState: View {
 
 struct MainWindowView: View {
     @ObservedObject var observer: DaemonClientObserver
+    @Environment(\.dismissWindow) private var dismissWindow
     @State private var selectedTab = 0
     @State private var showTipJar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -191,6 +192,20 @@ struct MainWindowView: View {
             } else {
                 SupportLink { showTipJar = true }
             }
+
+            Button {
+                dismissWindow(id: "mainWindow")
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(VentusPalette.ink2)
+                    .frame(width: 28, height: 28)
+                    .background(VentusPalette.well, in: Circle())
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Close window (⌘W)")
+            .accessibilityLabel("Close window")
         }
         .padding(.horizontal, 18)
         .frame(height: 48)

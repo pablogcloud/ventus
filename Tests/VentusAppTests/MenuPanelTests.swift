@@ -10,6 +10,15 @@ final class MenuPanelTests: XCTestCase {
         VentusTheme.registerFonts()
     }()
 
+    func testButtonOwnsItsClickWhenMenuBarIsHostedByAnotherProcess() async {
+        let frame = NSRect(x: 1223, y: 1089, width: 38, height: 24)
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        XCTAssertFalse(AppDelegate.dismissesPanel(.leftMouseDown, at: center, item: frame))
+        XCTAssertTrue(AppDelegate.dismissesPanel(.leftMouseDown, at: NSPoint(x: 1210, y: 1100), item: frame))
+        XCTAssertTrue(AppDelegate.dismissesPanel(.rightMouseDown, at: center, item: frame))
+        XCTAssertTrue(AppDelegate.dismissesPanel(.leftMouseDown, at: center, item: nil))
+    }
+
     private func connected(_ observer: DaemonClientObserver) {
         observer.updateStatus(.init(
             mode: "armed", activeProfile: "quiet", activeRule: nil, timestamp: Date(), uptime: 60,

@@ -4,6 +4,26 @@ import XCTest
 
 @MainActor
 final class WindowControlsTests: XCTestCase {
+    func testMenuSetupPreservesWindowShortcutsWithoutOpeningAWindow() async throws {
+        let app = NSApplication.shared
+        let visible = Set(app.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        let menu = VentusApp.makeMainMenu()
+        XCTAssertEqual(Set(app.windows.filter(\.isVisible).map(ObjectIdentifier.init)), visible)
+        let items = menu.items.compactMap(\.submenu).flatMap(\.items)
+        let shortcuts = [
+            "1": #selector(AppDelegate.showDashboard(_:)),
+            "w": #selector(NSWindow.performClose(_:)),
+            "m": #selector(NSWindow.performMiniaturize(_:)),
+            "q": #selector(NSApplication.terminate(_:)),
+            "v": #selector(NSText.paste(_:))
+        ]
+        for (key, action) in shortcuts {
+            let matches = items.filter { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == .command }
+            XCTAssertEqual(matches.count, 1, "Command-\(key)")
+            XCTAssertEqual(matches.first?.action, action)
+        }
+    }
+
     func testDashboardReservesNativeButtonAreaAtEachSize() async throws {
         _ = NSApplication.shared
         VentusTheme.registerFonts()

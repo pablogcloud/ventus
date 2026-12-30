@@ -6,22 +6,49 @@ import SceneKit
 #endif
 
 @main
-struct VentusApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    init() {
+@MainActor
+enum VentusApp {
+    static func main() {
+        let app = NSApplication.shared
         VentusTheme.registerFonts()
+        // A SwiftUI Settings scene can open an empty window on launch.
+        // Start with just the status item and create both windows on demand.
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.mainMenu = makeMainMenu()
+        withExtendedLifetime(delegate) { app.run() }
     }
 
-    var body: some Scene {
-        // Both windows are owned by AppKit. Launch directly into the menu bar.
-        Settings { EmptyView() }
-            .commands {
-                CommandGroup(replacing: .appSettings) {
-                    Button("Open Ventus…") { appDelegate.showDashboard() }
-                        .keyboardShortcut("1", modifiers: .command)
-                }
-            }
+    static func makeMainMenu() -> NSMenu {
+        let main = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let menu = NSMenu(title: title)
+            main.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+            return menu
+        }
+
+        let app = submenu("Ventus")
+        app.addItem(withTitle: "About Ventus", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Open Ventus…", action: #selector(AppDelegate.showDashboard(_:)), keyEquivalent: "1")
+        app.addItem(withTitle: "Hide Ventus", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit Ventus", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        // Let the first responder handle shortcuts in the dashboard and editors.
+        let edit = submenu("Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let window = submenu("Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        return main
     }
 }
 
@@ -240,7 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return window
     }
 
-    func showDashboard() {
+    @objc func showDashboard(_ sender: Any? = nil) {
         closePanel()
         if dashboard == nil {
             let window = Self.makeDashboard(observer: daemonClient)
